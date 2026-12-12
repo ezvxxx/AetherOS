@@ -22,6 +22,7 @@ pub const permission_notify: u32 = 1 << 2;
 pub const permission_clipboard: u32 = 1 << 3;
 pub const permission_app_launch: u32 = 1 << 4;
 pub const permission_theme: u32 = 1 << 5;
+pub const permission_background: u32 = 1 << 6;
 pub const PackageInfo = struct {
     name: [32]u8 = @splat(0),
     name_len: u8 = 0,
@@ -40,7 +41,15 @@ pub var status: [96]u8 = @splat(0);
 pub var status_len: usize = 0;
 pub var preview_enabled = false;
 pub const task_capacity = 8;
-pub const TaskInfo = struct { pid: u32, package: PackageInfo };
+pub const TaskInfo = struct { pid: u32, package: PackageInfo, paused: bool, background: bool };
+const max_task_timers = 4;
+const TaskTimer = struct {
+    active: bool = false,
+    interval_ticks: u64 = 0,
+    next_tick: u64 = 0,
+    message: [120]u8 = @splat(0),
+    message_len: u8 = 0,
+};
 const AppTask = struct {
     active: bool = false,
     pid: u32 = 0,
@@ -52,6 +61,9 @@ const AppTask = struct {
     fields: [8]InputField = @splat(.{}),
     field_count: usize = 0,
     focused_field: ?u8 = null,
+    paused: bool = false,
+    timers: [max_task_timers]TaskTimer = @splat(.{}),
+    timer_count: usize = 0,
 };
 var app_tasks: [task_capacity]AppTask = @splat(.{});
 var next_task_pid: u32 = 1000;
@@ -92,6 +104,7 @@ const Op = enum(u8) {
     click_theme = 22,
     click_file_delete = 23,
     click_field_write = 24,
+    timer_notify = 25,
 };
 
 const Widget = struct { id: u8 = 0, x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 };
@@ -180,7 +193,15 @@ fn packageDirective(raw_line: []const u8) DirectiveResult {
         return .ok;
     }
     if (std.mem.startsWith(u8, line, "permissions ")) {
-        package_meta.permissions = number(line[12..], 0x3f) orelse return .invalid;
+        package_meta.permissions = number(line[12..], 0x7f) orelse return .invalid;
+        return .ok;
+    }
+    if (std.mem.eql(u8, line, "background true")) {
+        package_meta.permissions |= permission_background;
+        return .ok;
+    }
+    if (std.mem.eql(u8, line, "background false")) {
+        package_meta.permissions &= ~permission_background;
         return .ok;
     }
     if (std.mem.startsWith(u8, line, "window ")) {
@@ -200,7 +221,7 @@ fn packageDirective(raw_line: []const u8) DirectiveResult {
         package_meta.redraw_on_event = false;
         return .ok;
     }
-    if (std.mem.startsWith(u8, line, "version") or std.mem.startsWith(u8, line, "icon") or std.mem.startsWith(u8, line, "permissions") or std.mem.startsWith(u8, line, "window") or std.mem.startsWith(u8, line, "redraw")) return .invalid;
+    if (std.mem.startsWith(u8, line, "version") or std.mem.startsWith(u8, line, "icon") or std.mem.startsWith(u8, line, "permissions") or std.mem.startsWith(u8, line, "background") or std.mem.startsWith(u8, line, "window") or std.mem.startsWith(u8, line, "redraw")) return .invalid;
     return .not_directive;
 }
 
@@ -412,6 +433,7 @@ fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, method, "launchOnClick")) return "click_launch";
         if (std.mem.eql(u8, method, "copyOnClick")) return "click_copy";
         if (std.mem.eql(u8, method, "themeOnClick")) return "click_theme";
+        if (std.mem.eql(u8, method, "every") or std.mem.eql(u8, method, "repeat")) return "timer_notify";
     } else if (std.mem.eql(u8, module, "os")) {
         if (std.mem.eql(u8, method, "info") or std.mem.eql(u8, method, "systemInfo")) return "sys_info";
         if (std.mem.eql(u8, method, "network") or std.mem.eql(u8, method, "networkInfo")) return "network_info";
@@ -423,6 +445,7 @@ fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, method, "notifyOnClick")) return "click_notify";
         if (std.mem.eql(u8, method, "launchOnClick")) return "click_launch";
         if (std.mem.eql(u8, method, "themeOnClick")) return "click_theme";
+        if (std.mem.eql(u8, method, "every") or std.mem.eql(u8, method, "repeat")) return "timer_notify";
     } else if (std.mem.eql(u8, module, "fs")) {
         if (std.mem.eql(u8, method, "list") or std.mem.eql(u8, method, "listDirectory")) return "file_list";
         if (std.mem.eql(u8, method, "readText")) return "file_text";
@@ -475,6 +498,22 @@ fn emitLine(raw_line: []const u8) bool {
     const operation = call.canonical;
     const method = call.method;
     var args: [8][]const u8 = undefined;
+    if (std.mem.eql(u8, operation, "timer_notify")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 2) return false;
+        const interval_ms = number(args[0], 86_400_000) orelse return false;
+        const message = stringValue(args[1]) orelse return false;
+        if (interval_ms < 1000 or message.len == 0 or message.len > 120 or artifact_len + message.len + 6 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.timer_notify);
+        artifact_len += 1;
+        put32(interval_ms);
+        artifact[artifact_len] = @intCast(message.len);
+        artifact_len += 1;
+        @memcpy(artifact[artifact_len..][0..message.len], message);
+        artifact_len += message.len;
+        compile_required_permissions |= permission_background | permission_notify;
+        return true;
+    }
     if (std.mem.eql(u8, operation, "clear")) {
         const count = arguments(line, method, &args) orelse return false;
         if (count != 1) return false;
@@ -775,7 +814,7 @@ pub fn compile(source: []const u8) bool {
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (std.mem.startsWith(u8, trimmed, "const ") or std.mem.startsWith(u8, trimmed, "pub const ")) continue;
         if (trimmed.len == 0 or trimmed[trimmed.len - 1] == '{' or trimmed[trimmed.len - 1] == ';' or trimmed[0] == '}') {
-            if (trimmed.len == 0 or trimmed[0] == '}' or std.mem.startsWith(u8, trimmed, "app ") or std.mem.startsWith(u8, trimmed, "version ") or std.mem.startsWith(u8, trimmed, "icon ") or std.mem.startsWith(u8, trimmed, "permissions ") or std.mem.startsWith(u8, trimmed, "window ") or std.mem.startsWith(u8, trimmed, "redraw ") or std.mem.startsWith(u8, trimmed, "fn ")) continue;
+            if (trimmed.len == 0 or trimmed[0] == '}' or std.mem.startsWith(u8, trimmed, "app ") or std.mem.startsWith(u8, trimmed, "version ") or std.mem.startsWith(u8, trimmed, "icon ") or std.mem.startsWith(u8, trimmed, "permissions ") or std.mem.startsWith(u8, trimmed, "background ") or std.mem.startsWith(u8, trimmed, "window ") or std.mem.startsWith(u8, trimmed, "redraw ") or std.mem.startsWith(u8, trimmed, "fn ")) continue;
             if (!emitLine(trimmed)) {
                 setCompileError(line_number, "check SDK call name and arguments");
                 artifact_len = 0;
@@ -786,7 +825,7 @@ pub fn compile(source: []const u8) bool {
             artifact_len = 0;
             return false;
         }
-        if (trimmed.len != 0 and trimmed[0] != '/' and trimmed[0] != '}' and trimmed[0] != '{' and !std.mem.startsWith(u8, trimmed, "app ") and !std.mem.startsWith(u8, trimmed, "version ") and !std.mem.startsWith(u8, trimmed, "icon ") and !std.mem.startsWith(u8, trimmed, "permissions ") and !std.mem.startsWith(u8, trimmed, "window ") and !std.mem.startsWith(u8, trimmed, "redraw ") and !std.mem.startsWith(u8, trimmed, "fn ")) instructions += 1;
+        if (trimmed.len != 0 and trimmed[0] != '/' and trimmed[0] != '}' and trimmed[0] != '{' and !std.mem.startsWith(u8, trimmed, "app ") and !std.mem.startsWith(u8, trimmed, "version ") and !std.mem.startsWith(u8, trimmed, "icon ") and !std.mem.startsWith(u8, trimmed, "permissions ") and !std.mem.startsWith(u8, trimmed, "background ") and !std.mem.startsWith(u8, trimmed, "window ") and !std.mem.startsWith(u8, trimmed, "redraw ") and !std.mem.startsWith(u8, trimmed, "fn ")) instructions += 1;
     }
     if (instructions == 0 or instructions > 255) {
         setCompileError(line_number, "app needs 1 to 255 SDK calls");
@@ -867,6 +906,13 @@ fn instructionEnd(image: []const u8, pos: usize, end: usize) ?usize {
             if (length == 0 or length > 63) return null;
             break :blk 3 + length;
         },
+        25 => blk: {
+            if (body + 5 > end) return null;
+            const interval_ms = get32(image, body);
+            const length: usize = image[body + 4];
+            if (interval_ms < 1000 or interval_ms > 86_400_000 or length == 0 or length > 120) return null;
+            break :blk 5 + length;
+        },
         else => return null,
     };
     if (body + body_size > end) return null;
@@ -896,7 +942,7 @@ fn imageLayout(image: []const u8) ?ImageLayout {
         package.window_height = get16(image, 53);
         package.api = image[55];
         package.redraw_on_event = image[56] != 0;
-        if (package.window_width < 240 or package.window_height < 160 or package.window_width > 4096 or package.window_height > 4096 or package.permissions & ~@as(u32, 0x3f) != 0) return null;
+        if (package.window_width < 240 or package.window_height < 160 or package.window_width > 4096 or package.window_height > 4096 or package.permissions & ~@as(u32, 0x7f) != 0) return null;
         code_start = package_header_v2;
         code_end = code_start + code_length;
         if (code_end != image.len) return null;
@@ -907,12 +953,14 @@ fn imageLayout(image: []const u8) ?ImageLayout {
     for (0..instruction_count) |_| {
         if (pos >= code_end) return null;
         const op = image[pos];
+        if (image[3] == 1 and op == @intFromEnum(Op.timer_notify)) return null;
         if (op == 10 or op == 11) required_permissions |= permission_fs_read;
         if (op == 17) required_permissions |= permission_notify;
         if (op == 18) required_permissions |= permission_app_launch;
         if (op == 19 or op == 23 or op == 24) required_permissions |= permission_fs_write;
         if (op == 21) required_permissions |= permission_clipboard;
         if (op == 22) required_permissions |= permission_theme;
+        if (op == 25) required_permissions |= permission_background | permission_notify;
         pos = instructionEnd(image, pos, code_end) orelse return null;
     }
     if (pos != code_end) return null;
@@ -955,6 +1003,27 @@ pub fn startTask(name: []const u8, image: []const u8) ?u32 {
         @memcpy(task.package.name[0..task.package.name_len], name[0..task.package.name_len]);
     }
     @memcpy(task.artifact[0..image.len], image);
+    var pos = layout.code_start;
+    var timer_slot: usize = 0;
+    while (pos < image.len) {
+        const op = image[pos];
+        const next = instructionEnd(image, pos, image.len) orelse return null;
+        if (op == @intFromEnum(Op.timer_notify)) {
+            if (timer_slot == max_task_timers) return null;
+            const body = pos + 1;
+            const interval_ms = get32(image, body);
+            const message_len: usize = image[body + 4];
+            const interval_ticks = @max(@as(u64, 1), (@as(u64, interval_ms) * 100 + 999) / 1000);
+            task.timers[timer_slot].active = true;
+            task.timers[timer_slot].interval_ticks = interval_ticks;
+            task.timers[timer_slot].next_tick = state.uptime() + interval_ticks;
+            task.timers[timer_slot].message_len = @intCast(message_len);
+            @memcpy(task.timers[timer_slot].message[0..message_len], image[body + 5 .. body + 5 + message_len]);
+            task.timer_count += 1;
+            timer_slot += 1;
+        }
+        pos = next;
+    }
     app_tasks[slot] = task;
     return pid;
 }
@@ -962,11 +1031,11 @@ pub fn startTask(name: []const u8, image: []const u8) ?u32 {
 pub fn taskInfo(index: usize) ?TaskInfo {
     if (index >= app_tasks.len or !app_tasks[index].active) return null;
     const task = app_tasks[index];
-    return .{ .pid = task.pid, .package = task.package };
+    return .{ .pid = task.pid, .package = task.package, .paused = task.paused, .background = task.timer_count != 0 };
 }
 
 pub fn taskInfoByPid(pid: u32) ?TaskInfo {
-    for (app_tasks) |task| if (task.active and task.pid == pid) return .{ .pid = task.pid, .package = task.package };
+    for (app_tasks) |task| if (task.active and task.pid == pid) return .{ .pid = task.pid, .package = task.package, .paused = task.paused, .background = task.timer_count != 0 };
     return null;
 }
 
@@ -980,10 +1049,40 @@ pub fn terminateTask(pid: u32) bool {
     for (&app_tasks) |*task| if (task.active and task.pid == pid) {
         task.active = false;
         task.artifact_len = 0;
+        task.timers = @splat(.{});
+        task.timer_count = 0;
         if (active_task_pid == pid) active_task_pid = null;
         return true;
     };
     return false;
+}
+
+pub fn setTaskPaused(pid: u32, paused: bool) bool {
+    for (&app_tasks) |*task| if (task.active and task.pid == pid) {
+        if (task.paused and !paused) {
+            const now = state.uptime();
+            for (task.timers[0..task.timer_count]) |*timer| timer.next_tick = now + timer.interval_ticks;
+        }
+        task.paused = paused;
+        return true;
+    };
+    return false;
+}
+
+/// Run bounded periodic notifications for active background tasks.
+pub fn pollBackgroundTasks() bool {
+    const now = state.uptime();
+    var fired = false;
+    for (&app_tasks) |*task| {
+        if (!task.active or task.paused or task.timer_count == 0) continue;
+        for (task.timers[0..task.timer_count]) |*timer| {
+            if (!timer.active or now < timer.next_tick) continue;
+            timer.next_tick = now + timer.interval_ticks;
+            notifications.show(timer.message[0..timer.message_len]);
+            fired = true;
+        }
+    }
+    return fired;
 }
 
 pub fn drawTask(pid: u32, x: u64, y: u64, width: u64, height: u64) bool {

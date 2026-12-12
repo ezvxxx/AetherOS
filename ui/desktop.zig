@@ -1631,14 +1631,24 @@ pub fn handleMousePress(x: u64, y: u64) void {
         }
         if (win.app == .task_manager and y >= win.y + 38) {
             if (y < win.y + 72) {
-                if (x >= win.x + 18 and x < win.x + 126) {
+                if (x >= win.x + 18 and x < win.x + 118) {
                     if (task_manager_selection) |selected| {
                         if (selected < s.windows.len and s.windows[selected].open) {
                             s.windows[selected].minimized = false;
                             s.active_window = @intCast(selected);
                         }
                     }
-                } else if (x >= win.x + 136 and x < win.x + 244) {
+                } else if (x >= win.x + 126 and x < win.x + 226) {
+                    if (task_manager_selection) |selected| {
+                        if (selected < s.windows.len and s.windows[selected].open) {
+                            const pid = s.windows[selected].task_id;
+                            if (pid != 0) {
+                                const info = aetherlang.taskInfoByPid(pid);
+                                if (info) |task| _ = aetherlang.setTaskPaused(pid, !task.paused);
+                            }
+                        }
+                    }
+                } else if (x >= win.x + 234 and x < win.x + 334) {
                     if (task_manager_selection) |selected| {
                         if (selected < s.windows.len and s.windows[selected].open and selected != index) closeWindow(selected);
                         task_manager_selection = null;
@@ -2241,8 +2251,8 @@ pub fn drawWindow(index: usize) void {
             font.drawText(preview_x + 8, sdk_y + 55, "Modules: std.ui / std.os / std.fs / std.graphics", 1, muted);
             font.drawText(preview_x + 8, sdk_y + 71, "UI: panel border divider circle label button textField", 1, text);
             font.drawText(preview_x + 8, sdk_y + 87, "Events: notify copy launch theme write delete", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 103, "OS: info network clock  FS: list readText + file writes", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 119, "Package: app/version/icon/permissions/window/redraw", 1, muted);
+            font.drawText(preview_x + 8, sdk_y + 103, "OS: info network clock every(ms, message)  FS: list/write", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 119, "Package: background true; Task Manager pauses/resumes", 1, muted);
             if (aetherlang.status_len != 0) font.drawText(win.x + 14, win.y + win.h -| 19, aetherlang.status[0..aetherlang.status_len], 1, muted);
         },
         .aether_runtime => {
@@ -2272,10 +2282,15 @@ pub fn drawWindow(index: usize) void {
 
 fn drawTaskManager(manager_index: usize, win: s.Window, cx: u64, cy: u64, text: u32, muted: u32, accent: u32) void {
     const button_y = win.y + 40;
-    canvas.fillRoundedRect(win.x + 18, button_y, 108, 26, 5, if (s.dark_theme) canvas.color(54, 54, 56) else canvas.color(228, 228, 228));
-    font.drawTextCentered(win.x + 18, button_y, 108, 26, "Switch To", 1, text);
-    canvas.fillRoundedRect(win.x + 136, button_y, 108, 26, 5, if (s.dark_theme) canvas.color(74, 42, 44) else canvas.color(250, 225, 225));
-    font.drawTextCentered(win.x + 136, button_y, 108, 26, "End Task", 1, if (s.dark_theme) canvas.color(255, 150, 150) else canvas.color(160, 40, 40));
+    canvas.fillRoundedRect(win.x + 18, button_y, 100, 26, 5, if (s.dark_theme) canvas.color(54, 54, 56) else canvas.color(228, 228, 228));
+    font.drawTextCentered(win.x + 18, button_y, 100, 26, "Switch To", 1, text);
+    const selected_pid: u32 = if (task_manager_selection) |selected| if (selected < s.windows.len) s.windows[selected].task_id else 0 else 0;
+    const selected_info = if (selected_pid != 0) aetherlang.taskInfoByPid(selected_pid) else null;
+    const pause_label = if (selected_info) |info| if (info.paused) "Resume" else "Pause" else "Pause";
+    canvas.fillRoundedRect(win.x + 126, button_y, 100, 26, 5, if (s.dark_theme) canvas.color(54, 54, 56) else canvas.color(228, 228, 228));
+    font.drawTextCentered(win.x + 126, button_y, 100, 26, pause_label, 1, text);
+    canvas.fillRoundedRect(win.x + 234, button_y, 100, 26, 5, if (s.dark_theme) canvas.color(74, 42, 44) else canvas.color(250, 225, 225));
+    font.drawTextCentered(win.x + 234, button_y, 100, 26, "End Task", 1, if (s.dark_theme) canvas.color(255, 150, 150) else canvas.color(160, 40, 40));
     font.drawText(cx, cy + 14, "Application", 1, muted);
     font.drawText(cx + 278, cy + 14, "PID", 1, muted);
     font.drawText(cx + 350, cy + 14, "State", 1, muted);
@@ -2301,11 +2316,15 @@ fn drawTaskManager(manager_index: usize, win: s.Window, cx: u64, cy: u64, text: 
             font.drawText(cx, row_y, appTitle(candidate.app), 1, if (selected) accent else text);
             font.drawText(cx + 278, row_y, "--", 1, muted);
         }
-        font.drawText(cx + 350, row_y, if (candidate.minimized) "Minimized" else "Running", 1, muted);
+        const task_state: []const u8 = if (candidate.task_id != 0) blk: {
+            const info = aetherlang.taskInfoByPid(candidate.task_id) orelse break :blk "Ended";
+            break :blk if (info.paused) "Paused" else if (info.background) "Background" else if (candidate.minimized) "Minimized" else "Running";
+        } else if (candidate.minimized) "Minimized" else "Running";
+        font.drawText(cx + 350, row_y, task_state, 1, muted);
         row += 1;
     }
     if (row == 0) font.drawText(cx, cy + 42, "No other open apps", 1, muted);
-    font.drawText(cx, win.y + win.h -| 22, "End Task closes the selected app window.", 1, muted);
+    font.drawText(cx, win.y + win.h -| 22, "Background timers run while open; Pause stops them.", 1, muted);
 }
 
 fn taskName(pid: u32) ?[]const u8 {

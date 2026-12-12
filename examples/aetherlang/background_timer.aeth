@@ -1,0 +1,15 @@
+app "Background Timer"
+version "1.0.0"
+icon 0x4b8b72
+background true
+window 500 320
+redraw on_event
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.label(24, 24, 0x20242b, "Background Timer");
+ui.label(24, 52, 0x596273, "A notification repeats every 10 seconds.");
+os.every(10000, "Background timer fired");

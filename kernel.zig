@@ -31,6 +31,7 @@ const game = @import("ui/game.zig");
 const pci = @import("drivers/pci.zig");
 const ata = @import("drivers/ata.zig");
 const media_player = @import("apps/media_player.zig");
+const aetherlang = @import("apps/aetherlang.zig");
 const brand = @import("graphics/brand.zig");
 
 pub const panic = panic_handler.panic;
@@ -144,6 +145,7 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
         var redraw = first_frame;
         first_frame = false;
         if (notifications.update()) redraw = true;
+        if (aetherlang.pollBackgroundTasks()) redraw = true;
         const keyboard_changed = keyboard.pollKeyboard();
         const mouse_update = mouse.pollMouse();
         if (usb.poll()) {
