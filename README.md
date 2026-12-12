@@ -79,7 +79,7 @@ std.os.info(36, 72, blue);
 
 Build it in Studio to create an `.ath` app.
 
-See [the AetherLang SDK reference](docs/aetherlang-api.md) for available UI, OS, graphics, and filesystem calls. Embedded app binaries are in `apps/builtin/`.
+See [the AetherLang SDK reference](docs/aetherlang-api.md) for UI, OS, graphics, filesystem, package, and event APIs. Embedded app binaries are in `apps/builtin/`; rebuild them with `python tools/build_builtin_apps.py`. Example AetherLang programs are in `examples/aetherlang/`.
 
 ## Run a shell script
 

@@ -14,6 +14,7 @@ const usb = @import("usb.zig");
 const game = @import("../ui/game.zig");
 const pci = @import("pci.zig");
 const search = @import("../apps/search.zig");
+const aetherlang = @import("../apps/aetherlang.zig");
 const std = @import("std");
 
 pub var active_window_only_update = false;
@@ -834,6 +835,18 @@ pub fn pollKeyboard() bool {
                 desktop.startMenuAppend(ascii);
                 changed = true;
                 continue;
+            }
+        }
+        if (!ctrl and !alt and !s.start_menu_open and s.active_window >= 0) {
+            const active = s.windows[@intCast(s.active_window)];
+            if (active.app == .aether_runtime and active.task_id != 0) {
+                const is_letter = (code >= 0x10 and code <= 0x19) or (code >= 0x1e and code <= 0x26) or (code >= 0x2c and code <= 0x32);
+                const ascii = keyAscii(code, if (is_letter) shift != s.keyboard_caps else shift, s.keyboard_num);
+                if (aetherlang.dispatchKey(active.task_id, ascii, code)) {
+                    changed = true;
+                    active_window_only_update = true;
+                    continue;
+                }
             }
         }
         if (!extended and code == 0x0f) {

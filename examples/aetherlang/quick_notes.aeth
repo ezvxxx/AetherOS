@@ -1,0 +1,20 @@
+app "Quick Notes"
+version "1.0.0"
+icon 0x4978c9
+permissions 0x6
+window 720 480
+redraw always
+
+const ui = @import("ui");
+const os = @import("os");
+const fs = @import("fs");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.label(24, 24, 0x20242b, "Quick Notes");
+ui.label(24, 52, 0x596273, "Enter text and click Save note to write note.txt.");
+ui.textField(10, 24, 92, 520, 38, "Write something...");
+ui.button(1, 24, 150, 180, 44, 0xe2e2e2, "Save note");
+fs.writeInputOnClick(1, 10, "note.txt");
+ui.button(2, 220, 150, 180, 44, 0xe2e2e2, "Copy text");
+os.copyOnClick(2, "Quick Notes app");

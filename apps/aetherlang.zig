@@ -5,26 +5,53 @@ const font = @import("../graphics/font.zig");
 const state = @import("../system/state.zig");
 const fat32 = @import("../fs/storage.zig");
 const pmm = @import("../memory/pmm.zig");
+const notifications = @import("../system/notifications.zig");
 
-pub const max_artifact = 2048;
+pub const max_artifact = 4096;
 pub const system_info_image = @embedFile("builtin/system_info.ath");
 pub const users_image = @embedFile("builtin/users.ath");
 pub const network_status_image = @embedFile("builtin/network_status.ath");
 pub const about_image = @embedFile("builtin/about.ath");
+pub const settings_image = @embedFile("builtin/settings.ath");
+pub const format_version: u8 = 2;
+pub const api_version: u8 = 1;
+pub const package_header_v2: usize = 57;
+pub const permission_fs_read: u32 = 1 << 0;
+pub const permission_fs_write: u32 = 1 << 1;
+pub const permission_notify: u32 = 1 << 2;
+pub const permission_clipboard: u32 = 1 << 3;
+pub const permission_app_launch: u32 = 1 << 4;
+pub const permission_theme: u32 = 1 << 5;
+pub const PackageInfo = struct {
+    name: [32]u8 = @splat(0),
+    name_len: u8 = 0,
+    version: [3]u8 = .{ 1, 0, 0 },
+    icon_color: u32 = 0x315fbd,
+    permissions: u32 = 0,
+    window_width: u16 = 640,
+    window_height: u16 = 440,
+    api: u8 = 1,
+    redraw_on_event: bool = false,
+};
+pub const RuntimeAction = union(enum) { none, launch: []const u8 };
 pub var artifact: [max_artifact]u8 = @splat(0);
 pub var artifact_len: usize = 0;
 pub var status: [96]u8 = @splat(0);
 pub var status_len: usize = 0;
 pub var preview_enabled = false;
 pub const task_capacity = 8;
-pub const TaskInfo = struct { pid: u32, name: [32]u8, name_len: u8 };
+pub const TaskInfo = struct { pid: u32, package: PackageInfo };
 const AppTask = struct {
     active: bool = false,
     pid: u32 = 0,
-    name: [32]u8 = @splat(0),
-    name_len: u8 = 0,
+    package: PackageInfo = .{},
     artifact: [max_artifact]u8 = @splat(0),
     artifact_len: usize = 0,
+    buttons: [16]Widget = @splat(.{}),
+    button_count: usize = 0,
+    fields: [8]InputField = @splat(.{}),
+    field_count: usize = 0,
+    focused_field: ?u8 = null,
 };
 var app_tasks: [task_capacity]AppTask = @splat(.{});
 var next_task_pid: u32 = 1000;
@@ -36,6 +63,9 @@ var file_cache_directory: u32 = 0;
 var file_cache_attempted = false;
 var file_cache_found = false;
 var file_cache_len: usize = 0;
+var package_meta = PackageInfo{};
+var compile_error_line: usize = 0;
+var compile_required_permissions: u32 = 0;
 
 const Op = enum(u8) {
     clear = 1,
@@ -53,6 +83,29 @@ const Op = enum(u8) {
     memory_info = 13,
     device_info = 14,
     account_info = 15,
+    button = 16,
+    click_notify = 17,
+    click_launch = 18,
+    click_file_write = 19,
+    text_field = 20,
+    click_copy = 21,
+    click_theme = 22,
+    click_file_delete = 23,
+    click_field_write = 24,
+};
+
+const Widget = struct { id: u8 = 0, x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 };
+const InputField = struct {
+    active: bool = false,
+    id: u8 = 0,
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 0,
+    h: u16 = 0,
+    placeholder: [48]u8 = @splat(0),
+    placeholder_len: u8 = 0,
+    value: [96]u8 = @splat(0),
+    value_len: u8 = 0,
 };
 
 const Import = struct {
@@ -88,6 +141,69 @@ fn setStatus(message: []const u8) void {
     @memcpy(status[0..status_len], message[0..status_len]);
 }
 
+fn setCompileError(line: usize, message: []const u8) void {
+    compile_error_line = line;
+    const formatted = std.fmt.bufPrint(&status, "Compile error at line {d}: {s}", .{ line, message }) catch {
+        setStatus("Compile error; diagnostic was too long");
+        return;
+    };
+    status_len = formatted.len;
+}
+
+const DirectiveResult = enum { not_directive, ok, invalid };
+
+fn packageDirective(raw_line: []const u8) DirectiveResult {
+    const line = std.mem.trim(u8, raw_line, " \t\r");
+    if (std.mem.startsWith(u8, line, "app ")) {
+        const first_quote = std.mem.indexOfScalar(u8, line, '"') orelse return .invalid;
+        const rest = line[first_quote + 1 ..];
+        const last_quote = std.mem.indexOfScalar(u8, rest, '"') orelse return .invalid;
+        const name = rest[0..last_quote];
+        if (name.len == 0 or name.len > package_meta.name.len) return .invalid;
+        package_meta.name = @splat(0);
+        package_meta.name_len = @intCast(name.len);
+        @memcpy(package_meta.name[0..name.len], name);
+        return .ok;
+    }
+    if (std.mem.startsWith(u8, line, "version ")) {
+        const token = std.mem.trim(u8, line[8..], " \t\"");
+        var parts = std.mem.splitScalar(u8, token, '.');
+        for (0..3) |i| {
+            const part = parts.next() orelse return .invalid;
+            package_meta.version[i] = std.fmt.parseInt(u8, part, 10) catch return .invalid;
+        }
+        if (parts.next() != null) return .invalid;
+        return .ok;
+    }
+    if (std.mem.startsWith(u8, line, "icon ")) {
+        package_meta.icon_color = number(line[5..], 0xffffff) orelse return .invalid;
+        return .ok;
+    }
+    if (std.mem.startsWith(u8, line, "permissions ")) {
+        package_meta.permissions = number(line[12..], 0x3f) orelse return .invalid;
+        return .ok;
+    }
+    if (std.mem.startsWith(u8, line, "window ")) {
+        var values = std.mem.tokenizeScalar(u8, line[7..], ' ');
+        const width = number(values.next() orelse return .invalid, 4096) orelse return .invalid;
+        const height = number(values.next() orelse return .invalid, 4096) orelse return .invalid;
+        if (values.next() != null or width < 240 or height < 160) return .invalid;
+        package_meta.window_width = @intCast(width);
+        package_meta.window_height = @intCast(height);
+        return .ok;
+    }
+    if (std.mem.eql(u8, line, "redraw on_event")) {
+        package_meta.redraw_on_event = true;
+        return .ok;
+    }
+    if (std.mem.eql(u8, line, "redraw always")) {
+        package_meta.redraw_on_event = false;
+        return .ok;
+    }
+    if (std.mem.startsWith(u8, line, "version") or std.mem.startsWith(u8, line, "icon") or std.mem.startsWith(u8, line, "permissions") or std.mem.startsWith(u8, line, "window") or std.mem.startsWith(u8, line, "redraw")) return .invalid;
+    return .not_directive;
+}
+
 fn put16(value: u16) void {
     artifact[artifact_len] = @truncate(value);
     artifact[artifact_len + 1] = @truncate(value >> 8);
@@ -97,6 +213,15 @@ fn put16(value: u16) void {
 fn put32(value: u32) void {
     for (0..4) |i| artifact[artifact_len + i] = @truncate(value >> @as(u5, @intCast(i * 8)));
     artifact_len += 4;
+}
+
+fn write16At(output: []u8, offset: usize, value: u16) void {
+    output[offset] = @truncate(value);
+    output[offset + 1] = @truncate(value >> 8);
+}
+
+fn write32At(output: []u8, offset: usize, value: u32) void {
+    for (0..4) |i| output[offset + i] = @truncate(value >> @as(u5, @intCast(i * 8)));
 }
 
 fn resetDeclarations() void {
@@ -234,7 +359,7 @@ fn stringValue(token: []const u8) ?[]const u8 {
     return item.string[0..item.string_len];
 }
 
-fn emitSystemCall(line: []const u8, name: []const u8, op: Op, output: *[6][]const u8) bool {
+fn emitSystemCall(line: []const u8, name: []const u8, op: Op, output: *[8][]const u8) bool {
     const count = arguments(line, name, output) orelse return false;
     if (count != 3) return false;
     const x = number(output[0], 4096) orelse return false;
@@ -246,10 +371,11 @@ fn emitSystemCall(line: []const u8, name: []const u8, op: Op, output: *[6][]cons
     put16(@intCast(x));
     put16(@intCast(y));
     put32(color);
+    if (op == .file_list) compile_required_permissions |= permission_fs_read;
     return true;
 }
 
-fn arguments(line: []const u8, name: []const u8, output: *[6][]const u8) ?usize {
+fn arguments(line: []const u8, name: []const u8, output: *[8][]const u8) ?usize {
     const start = std.mem.indexOf(u8, line, name) orelse return null;
     var i = start + name.len;
     while (i < line.len and line[i] != '(') : (i += 1) {}
@@ -280,6 +406,12 @@ fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, method, "border")) return "outline";
         if (std.mem.eql(u8, method, "divider")) return "line";
         if (std.mem.eql(u8, method, "circle")) return "circle";
+        if (std.mem.eql(u8, method, "button")) return "button";
+        if (std.mem.eql(u8, method, "textField")) return "text_field";
+        if (std.mem.eql(u8, method, "notifyOnClick")) return "click_notify";
+        if (std.mem.eql(u8, method, "launchOnClick")) return "click_launch";
+        if (std.mem.eql(u8, method, "copyOnClick")) return "click_copy";
+        if (std.mem.eql(u8, method, "themeOnClick")) return "click_theme";
     } else if (std.mem.eql(u8, module, "os")) {
         if (std.mem.eql(u8, method, "info") or std.mem.eql(u8, method, "systemInfo")) return "sys_info";
         if (std.mem.eql(u8, method, "network") or std.mem.eql(u8, method, "networkInfo")) return "network_info";
@@ -287,9 +419,16 @@ fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, method, "memory")) return "memory_info";
         if (std.mem.eql(u8, method, "devices") or std.mem.eql(u8, method, "hardware")) return "device_info";
         if (std.mem.eql(u8, method, "account")) return "account_info";
+        if (std.mem.eql(u8, method, "copyOnClick")) return "click_copy";
+        if (std.mem.eql(u8, method, "notifyOnClick")) return "click_notify";
+        if (std.mem.eql(u8, method, "launchOnClick")) return "click_launch";
+        if (std.mem.eql(u8, method, "themeOnClick")) return "click_theme";
     } else if (std.mem.eql(u8, module, "fs")) {
         if (std.mem.eql(u8, method, "list") or std.mem.eql(u8, method, "listDirectory")) return "file_list";
         if (std.mem.eql(u8, method, "readText")) return "file_text";
+        if (std.mem.eql(u8, method, "writeOnClick")) return "click_file_write";
+        if (std.mem.eql(u8, method, "deleteOnClick")) return "click_file_delete";
+        if (std.mem.eql(u8, method, "writeInputOnClick")) return "click_field_write";
     } else if (std.mem.eql(u8, module, "graphics")) {
         if (std.mem.eql(u8, method, "clear")) return "clear";
         if (std.mem.eql(u8, method, "rect")) return "rect";
@@ -331,11 +470,11 @@ fn resolveCall(line: []const u8) ?ResolvedCall {
 
 fn emitLine(raw_line: []const u8) bool {
     const line = std.mem.trim(u8, raw_line, " \t\r");
-    if (line.len == 0 or line[0] == '/' or line[0] == '}' or line[0] == '{' or std.mem.startsWith(u8, line, "app ") or std.mem.startsWith(u8, line, "fn ") or std.mem.startsWith(u8, line, "const ") or std.mem.startsWith(u8, line, "pub const ")) return true;
+    if (line.len == 0 or line[0] == '/' or line[0] == '}' or line[0] == '{' or std.mem.startsWith(u8, line, "app ") or std.mem.startsWith(u8, line, "version ") or std.mem.startsWith(u8, line, "icon ") or std.mem.startsWith(u8, line, "permissions ") or std.mem.startsWith(u8, line, "window ") or std.mem.startsWith(u8, line, "redraw ") or std.mem.startsWith(u8, line, "fn ") or std.mem.startsWith(u8, line, "const ") or std.mem.startsWith(u8, line, "pub const ")) return true;
     const call = resolveCall(line) orelse return false;
     const operation = call.canonical;
     const method = call.method;
-    var args: [6][]const u8 = undefined;
+    var args: [8][]const u8 = undefined;
     if (std.mem.eql(u8, operation, "clear")) {
         const count = arguments(line, method, &args) orelse return false;
         if (count != 1) return false;
@@ -415,6 +554,129 @@ fn emitLine(raw_line: []const u8) bool {
         put32(color);
         return true;
     }
+    if (std.mem.eql(u8, operation, "button")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 7) return false;
+        const id = number(args[0], 255) orelse return false;
+        var values: [4]u16 = undefined;
+        for (0..4) |i| values[i] = @intCast(number(args[i + 1], 4096) orelse return false);
+        if (values[2] == 0 or values[3] == 0) return false;
+        const color = number(args[5], 0xffffff) orelse return false;
+        const label = stringValue(args[6]) orelse return false;
+        if (label.len == 0 or label.len > 80 or artifact_len + label.len + 16 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.button);
+        artifact_len += 1;
+        artifact[artifact_len] = @intCast(id);
+        artifact_len += 1;
+        for (values) |value| put16(value);
+        put32(color);
+        artifact[artifact_len] = @intCast(label.len);
+        artifact_len += 1;
+        @memcpy(artifact[artifact_len..][0..label.len], label);
+        artifact_len += label.len;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "text_field")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 6) return false;
+        const id = number(args[0], 255) orelse return false;
+        var values: [4]u16 = undefined;
+        for (0..4) |i| values[i] = @intCast(number(args[i + 1], 4096) orelse return false);
+        if (values[2] < 20 or values[3] < 12) return false;
+        const placeholder = stringValue(args[5]) orelse return false;
+        if (placeholder.len > 48 or artifact_len + placeholder.len + 12 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.text_field);
+        artifact_len += 1;
+        artifact[artifact_len] = @intCast(id);
+        artifact_len += 1;
+        for (values) |value| put16(value);
+        artifact[artifact_len] = @intCast(placeholder.len);
+        artifact_len += 1;
+        @memcpy(artifact[artifact_len..][0..placeholder.len], placeholder);
+        artifact_len += placeholder.len;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "click_notify") or std.mem.eql(u8, operation, "click_launch") or std.mem.eql(u8, operation, "click_copy")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 2) return false;
+        const id = number(args[0], 255) orelse return false;
+        const value = stringValue(args[1]) orelse return false;
+        if (value.len == 0 or value.len > 120 or artifact_len + value.len + 3 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(if (std.mem.eql(u8, operation, "click_notify")) Op.click_notify else if (std.mem.eql(u8, operation, "click_launch")) Op.click_launch else Op.click_copy);
+        artifact_len += 1;
+        artifact[artifact_len] = @intCast(id);
+        artifact[artifact_len + 1] = @intCast(value.len);
+        artifact_len += 2;
+        @memcpy(artifact[artifact_len..][0..value.len], value);
+        artifact_len += value.len;
+        compile_required_permissions |= if (std.mem.eql(u8, operation, "click_notify")) permission_notify else if (std.mem.eql(u8, operation, "click_launch")) permission_app_launch else permission_clipboard;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "click_theme")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 2) return false;
+        const id = number(args[0], 255) orelse return false;
+        const theme = stringValue(args[1]) orelse return false;
+        if (!std.mem.eql(u8, theme, "light") and !std.mem.eql(u8, theme, "dark")) return false;
+        if (artifact_len + 3 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.click_theme);
+        artifact[artifact_len + 1] = @intCast(id);
+        artifact[artifact_len + 2] = @intFromBool(std.mem.eql(u8, theme, "dark"));
+        artifact_len += 3;
+        compile_required_permissions |= permission_theme;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "click_file_write")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 3) return false;
+        const id = number(args[0], 255) orelse return false;
+        const filename = stringValue(args[1]) orelse return false;
+        const contents = stringValue(args[2]) orelse return false;
+        if (filename.len == 0 or filename.len > 63 or contents.len > 512 or artifact_len + filename.len + contents.len + 6 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.click_file_write);
+        artifact[artifact_len + 1] = @intCast(id);
+        artifact[artifact_len + 2] = @intCast(filename.len);
+        artifact_len += 3;
+        @memcpy(artifact[artifact_len..][0..filename.len], filename);
+        artifact_len += filename.len;
+        put16(@intCast(contents.len));
+        @memcpy(artifact[artifact_len..][0..contents.len], contents);
+        artifact_len += contents.len;
+        compile_required_permissions |= permission_fs_write;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "click_file_delete")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 2) return false;
+        const id = number(args[0], 255) orelse return false;
+        const filename = stringValue(args[1]) orelse return false;
+        if (filename.len == 0 or filename.len > 63 or artifact_len + filename.len + 3 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.click_file_delete);
+        artifact[artifact_len + 1] = @intCast(id);
+        artifact[artifact_len + 2] = @intCast(filename.len);
+        artifact_len += 3;
+        @memcpy(artifact[artifact_len..][0..filename.len], filename);
+        artifact_len += filename.len;
+        compile_required_permissions |= permission_fs_write;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "click_field_write")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 3) return false;
+        const button_id = number(args[0], 255) orelse return false;
+        const field_id = number(args[1], 255) orelse return false;
+        const filename = stringValue(args[2]) orelse return false;
+        if (filename.len == 0 or filename.len > 63 or artifact_len + filename.len + 4 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.click_field_write);
+        artifact[artifact_len + 1] = @intCast(button_id);
+        artifact[artifact_len + 2] = @intCast(field_id);
+        artifact[artifact_len + 3] = @intCast(filename.len);
+        artifact_len += 4;
+        @memcpy(artifact[artifact_len..][0..filename.len], filename);
+        artifact_len += filename.len;
+        compile_required_permissions |= permission_fs_write;
+        return true;
+    }
     if (std.mem.eql(u8, operation, "memory_info")) return emitSystemCall(line, method, .memory_info, &args);
     if (std.mem.eql(u8, operation, "device_info")) return emitSystemCall(line, method, .device_info, &args);
     if (std.mem.eql(u8, operation, "account_info")) return emitSystemCall(line, method, .account_info, &args);
@@ -439,6 +701,7 @@ fn emitLine(raw_line: []const u8) bool {
         artifact_len += 1;
         @memcpy(artifact[artifact_len..][0..name.len], name);
         artifact_len += name.len;
+        compile_required_permissions |= permission_fs_read;
         return true;
     }
     if (std.mem.eql(u8, operation, "text")) {
@@ -469,56 +732,202 @@ pub fn compile(source: []const u8) bool {
     resetFileCache();
     resetDeclarations();
     artifact = @splat(0);
-    artifact_len = 5;
-    artifact[0] = 'A';
-    artifact[1] = 'T';
-    artifact[2] = 'H';
-    artifact[3] = 1;
-    artifact[4] = 0; // instruction count, limited to 255
+    package_meta = .{};
+    compile_required_permissions = 0;
+    compile_error_line = 0;
 
     var declarations = std.mem.splitScalar(u8, source, '\n');
+    var line_number: usize = 0;
     while (declarations.next()) |raw_line| {
+        line_number += 1;
         const trimmed = std.mem.trim(u8, raw_line, " \t\r");
         if (collectDeclaration(trimmed, "") == .invalid) {
-            setStatus("Compile error: invalid const or import");
+            setCompileError(line_number, "invalid const or import");
             artifact_len = 0;
             return false;
         }
     }
 
+    var metadata = std.mem.splitScalar(u8, source, '\n');
+    line_number = 0;
+    while (metadata.next()) |raw_line| {
+        line_number += 1;
+        if (packageDirective(raw_line) == .invalid) {
+            setCompileError(line_number, "invalid app metadata");
+            artifact_len = 0;
+            return false;
+        }
+    }
+    if (package_meta.name_len == 0) {
+        const fallback = "Aether App";
+        @memcpy(package_meta.name[0..fallback.len], fallback);
+        package_meta.name_len = fallback.len;
+    }
+    artifact_len = package_header_v2;
+    artifact[0..3].* = .{ 'A', 'T', 'H' };
+    artifact[3] = format_version;
+
     var instructions: u16 = 0;
     var lines = std.mem.splitScalar(u8, source, '\n');
+    line_number = 0;
     while (lines.next()) |line| {
+        line_number += 1;
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (std.mem.startsWith(u8, trimmed, "const ") or std.mem.startsWith(u8, trimmed, "pub const ")) continue;
         if (trimmed.len == 0 or trimmed[trimmed.len - 1] == '{' or trimmed[trimmed.len - 1] == ';' or trimmed[0] == '}') {
-            if (trimmed.len == 0 or trimmed[0] == '}' or std.mem.startsWith(u8, trimmed, "app ") or std.mem.startsWith(u8, trimmed, "fn ")) continue;
+            if (trimmed.len == 0 or trimmed[0] == '}' or std.mem.startsWith(u8, trimmed, "app ") or std.mem.startsWith(u8, trimmed, "version ") or std.mem.startsWith(u8, trimmed, "icon ") or std.mem.startsWith(u8, trimmed, "permissions ") or std.mem.startsWith(u8, trimmed, "window ") or std.mem.startsWith(u8, trimmed, "redraw ") or std.mem.startsWith(u8, trimmed, "fn ")) continue;
             if (!emitLine(trimmed)) {
-                setStatus("Compile error: check SDK call arguments");
+                setCompileError(line_number, "check SDK call name and arguments");
                 artifact_len = 0;
                 return false;
             }
         } else if (!emitLine(trimmed)) {
-            setStatus("Compile error: unknown AetherLang statement");
+            setCompileError(line_number, "unknown AetherLang statement");
             artifact_len = 0;
             return false;
         }
-        if (trimmed.len != 0 and trimmed[0] != '/' and trimmed[0] != '}' and trimmed[0] != '{' and !std.mem.startsWith(u8, trimmed, "app ") and !std.mem.startsWith(u8, trimmed, "fn ")) instructions += 1;
+        if (trimmed.len != 0 and trimmed[0] != '/' and trimmed[0] != '}' and trimmed[0] != '{' and !std.mem.startsWith(u8, trimmed, "app ") and !std.mem.startsWith(u8, trimmed, "version ") and !std.mem.startsWith(u8, trimmed, "icon ") and !std.mem.startsWith(u8, trimmed, "permissions ") and !std.mem.startsWith(u8, trimmed, "window ") and !std.mem.startsWith(u8, trimmed, "redraw ") and !std.mem.startsWith(u8, trimmed, "fn ")) instructions += 1;
     }
     if (instructions == 0 or instructions > 255) {
-        setStatus("Compile error: app needs 1 to 255 SDK calls");
+        setCompileError(line_number, "app needs 1 to 255 SDK calls");
         artifact_len = 0;
         return false;
     }
-    artifact[4] = @intCast(instructions);
+    package_meta.permissions |= compile_required_permissions;
+    write16At(&artifact, 4, @intCast(artifact_len - package_header_v2));
+    artifact[6] = @intCast(instructions);
+    artifact[7] = package_meta.name_len;
+    @memcpy(artifact[8..40], &package_meta.name);
+    @memcpy(artifact[40..43], &package_meta.version);
+    write32At(&artifact, 43, package_meta.icon_color);
+    write32At(&artifact, 47, package_meta.permissions);
+    write16At(&artifact, 51, package_meta.window_width);
+    write16At(&artifact, 53, package_meta.window_height);
+    artifact[55] = package_meta.api;
+    artifact[56] = @intFromBool(package_meta.redraw_on_event);
     preview_enabled = false;
     setStatus("Build successful: .ath app is ready");
     return true;
 }
 
+const ImageLayout = struct { package: PackageInfo, code_start: usize, instruction_count: usize };
+
+fn instructionEnd(image: []const u8, pos: usize, end: usize) ?usize {
+    if (pos >= end) return null;
+    const op = image[pos];
+    const body = pos + 1;
+    const body_size: usize = switch (op) {
+        1 => 4,
+        2, 4, 6 => 12,
+        3, 11 => blk: {
+            if (body + 9 > end) return null;
+            const length: usize = image[body + 8];
+            if ((op == 11 and (length == 0 or length > 63)) or (op == 3 and length > 120)) return null;
+            break :blk 9 + length;
+        },
+        5 => 10,
+        7...10, 13...15 => 8,
+        12 => 14,
+        16 => blk: {
+            if (body + 14 > end) return null;
+            const length: usize = image[body + 13];
+            if (length == 0 or length > 80) return null;
+            break :blk 14 + length;
+        },
+        17, 18, 21 => blk: {
+            if (body + 2 > end) return null;
+            const length: usize = image[body + 1];
+            if (length == 0 or length > 120) return null;
+            break :blk 2 + length;
+        },
+        19 => blk: {
+            if (body + 3 > end) return null;
+            const name_len: usize = image[body + 1];
+            if (name_len == 0 or name_len > 63 or body + 3 + name_len > end) return null;
+            const data_len: usize = get16(image, body + 2 + name_len);
+            if (data_len > 512) return null;
+            break :blk 4 + name_len + data_len;
+        },
+        20 => blk: {
+            if (body + 10 > end) return null;
+            const length: usize = image[body + 9];
+            if (length > 48) return null;
+            break :blk 10 + length;
+        },
+        22 => 2,
+        23 => blk: {
+            if (body + 2 > end) return null;
+            const length: usize = image[body + 1];
+            if (length == 0 or length > 63) return null;
+            break :blk 2 + length;
+        },
+        24 => blk: {
+            if (body + 3 > end) return null;
+            const length: usize = image[body + 2];
+            if (length == 0 or length > 63) return null;
+            break :blk 3 + length;
+        },
+        else => return null,
+    };
+    if (body + body_size > end) return null;
+    return body + body_size;
+}
+
+fn imageLayout(image: []const u8) ?ImageLayout {
+    if (image.len < 5 or image.len > max_artifact or !std.mem.eql(u8, image[0..3], "ATH")) return null;
+    var package = PackageInfo{};
+    var code_start: usize = 5;
+    var instruction_count: usize = 0;
+    var code_end = image.len;
+    if (image[3] == 1) {
+        instruction_count = image[4];
+    } else if (image[3] == format_version) {
+        if (image.len < package_header_v2) return null;
+        const code_length = get16(image, 4);
+        instruction_count = image[6];
+        const name_len: usize = image[7];
+        if (name_len == 0 or name_len > package.name.len or image[55] != api_version or image[56] > 1) return null;
+        package.name_len = @intCast(name_len);
+        @memcpy(package.name[0..name_len], image[8 .. 8 + name_len]);
+        @memcpy(&package.version, image[40..43]);
+        package.icon_color = get32(image, 43);
+        package.permissions = get32(image, 47);
+        package.window_width = get16(image, 51);
+        package.window_height = get16(image, 53);
+        package.api = image[55];
+        package.redraw_on_event = image[56] != 0;
+        if (package.window_width < 240 or package.window_height < 160 or package.window_width > 4096 or package.window_height > 4096 or package.permissions & ~@as(u32, 0x3f) != 0) return null;
+        code_start = package_header_v2;
+        code_end = code_start + code_length;
+        if (code_end != image.len) return null;
+    } else return null;
+    if (instruction_count == 0 or code_start > code_end) return null;
+    var pos = code_start;
+    var required_permissions: u32 = 0;
+    for (0..instruction_count) |_| {
+        if (pos >= code_end) return null;
+        const op = image[pos];
+        if (op == 10 or op == 11) required_permissions |= permission_fs_read;
+        if (op == 17) required_permissions |= permission_notify;
+        if (op == 18) required_permissions |= permission_app_launch;
+        if (op == 19 or op == 23 or op == 24) required_permissions |= permission_fs_write;
+        if (op == 21) required_permissions |= permission_clipboard;
+        if (op == 22) required_permissions |= permission_theme;
+        pos = instructionEnd(image, pos, code_end) orelse return null;
+    }
+    if (pos != code_end) return null;
+    if (image[3] == format_version and package.permissions & required_permissions != required_permissions) return null;
+    return .{ .package = package, .code_start = code_start, .instruction_count = instruction_count };
+}
+
+pub fn inspectPackage(image: []const u8) ?PackageInfo {
+    const layout = imageLayout(image) orelse return null;
+    return layout.package;
+}
+
 /// Activate an .ath file from storage. Runtime drawing is memory-safe and bounded.
 pub fn activateArtifact(length: usize) bool {
-    if (length < 5 or length > artifact.len or !std.mem.eql(u8, artifact[0..3], "ATH") or artifact[3] != 1 or artifact[4] == 0) {
+    if (length > artifact.len or imageLayout(artifact[0..length]) == null) {
         preview_enabled = false;
         setStatus("Invalid or unsupported .ath application");
         return false;
@@ -533,16 +942,18 @@ pub fn activateArtifact(length: usize) bool {
 
 /// Create an independent managed AetherLang app task with its own bytecode image.
 pub fn startTask(name: []const u8, image: []const u8) ?u32 {
-    if (image.len < 5 or image.len > max_artifact or !std.mem.eql(u8, image[0..3], "ATH") or image[3] != 1 or image[4] == 0) return null;
+    const layout = imageLayout(image) orelse return null;
     const slot = for (app_tasks, 0..) |task, index| {
         if (!task.active) break index;
     } else return null;
     const pid = next_task_pid;
     next_task_pid +%= 1;
     if (next_task_pid < 1000) next_task_pid = 1000;
-    var task = AppTask{ .active = true, .pid = pid, .artifact_len = image.len };
-    task.name_len = @intCast(@min(name.len, task.name.len));
-    @memcpy(task.name[0..task.name_len], name[0..task.name_len]);
+    var task = AppTask{ .active = true, .pid = pid, .package = layout.package, .artifact_len = image.len };
+    if (task.package.name_len == 0) {
+        task.package.name_len = @intCast(@min(name.len, task.package.name.len));
+        @memcpy(task.package.name[0..task.package.name_len], name[0..task.package.name_len]);
+    }
     @memcpy(task.artifact[0..image.len], image);
     app_tasks[slot] = task;
     return pid;
@@ -551,7 +962,12 @@ pub fn startTask(name: []const u8, image: []const u8) ?u32 {
 pub fn taskInfo(index: usize) ?TaskInfo {
     if (index >= app_tasks.len or !app_tasks[index].active) return null;
     const task = app_tasks[index];
-    return .{ .pid = task.pid, .name = task.name, .name_len = task.name_len };
+    return .{ .pid = task.pid, .package = task.package };
+}
+
+pub fn taskInfoByPid(pid: u32) ?TaskInfo {
+    for (app_tasks) |task| if (task.active and task.pid == pid) return .{ .pid = task.pid, .package = task.package };
+    return null;
 }
 
 pub fn taskCount() usize {
@@ -571,7 +987,7 @@ pub fn terminateTask(pid: u32) bool {
 }
 
 pub fn drawTask(pid: u32, x: u64, y: u64, width: u64, height: u64) bool {
-    for (app_tasks) |task| if (task.active and task.pid == pid) {
+    for (&app_tasks) |*task| if (task.active and task.pid == pid) {
         if (active_task_pid != pid) {
             artifact = task.artifact;
             artifact_len = task.artifact_len;
@@ -579,10 +995,130 @@ pub fn drawTask(pid: u32, x: u64, y: u64, width: u64, height: u64) bool {
             active_task_pid = pid;
             resetFileCache();
         }
+        task.button_count = 0;
+        task.field_count = 0;
         drawPreview(x, y, width, height);
         return true;
     };
     return false;
+}
+
+pub fn dispatchMouse(pid: u32, x: u16, y: u16) ?RuntimeAction {
+    var task: ?*AppTask = null;
+    for (&app_tasks) |*candidate| if (candidate.active and candidate.pid == pid) {
+        task = candidate;
+        break;
+    };
+    const app = task orelse return null;
+    for (app.fields) |field| if (field.active and @as(u32, x) >= field.x and @as(u32, y) >= field.y and @as(u32, x) < @as(u32, field.x) + field.w and @as(u32, y) < @as(u32, field.y) + field.h) {
+        app.focused_field = field.id;
+        return .none;
+    };
+    app.focused_field = null;
+    for (app.buttons[0..app.button_count]) |button| {
+        if (@as(u32, x) >= button.x and @as(u32, y) >= button.y and @as(u32, x) < @as(u32, button.x) + button.w and @as(u32, y) < @as(u32, button.y) + button.h)
+            return dispatchButton(app, button.id);
+    }
+    return null;
+}
+
+pub fn dispatchKey(pid: u32, ascii: u8, scan: u8) bool {
+    var task: ?*AppTask = null;
+    for (&app_tasks) |*candidate| if (candidate.active and candidate.pid == pid) {
+        task = candidate;
+        break;
+    };
+    const app = task orelse return false;
+    const focused_id = app.focused_field orelse return false;
+    for (&app.fields) |*field| if (field.active and field.id == focused_id) {
+        if (scan == 0x01) {
+            app.focused_field = null;
+            return true;
+        }
+        if (scan == 0x0e) {
+            if (field.value_len != 0) {
+                field.value_len -= 1;
+                field.value[field.value_len] = 0;
+            }
+            return true;
+        }
+        if (scan == 0x1c) return true;
+        if (ascii >= 32 and ascii < 127 and field.value_len < field.value.len) {
+            field.value[field.value_len] = ascii;
+            field.value_len += 1;
+            return true;
+        }
+        return ascii != 0;
+    };
+    return false;
+}
+
+fn hasPermission(task: *const AppTask, permission: u32) bool {
+    if (task.package.permissions & permission == permission) return true;
+    notifications.show("App is missing the required permission");
+    return false;
+}
+
+fn validLeafName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 63 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
+    for (name) |ch| if (ch == '/' or ch == '\\' or ch == 0) return false;
+    return true;
+}
+
+fn dispatchButton(task: *AppTask, id: u8) RuntimeAction {
+    const layout = imageLayout(task.artifact[0..task.artifact_len]) orelse return .none;
+    var pos = layout.code_start;
+    while (pos < task.artifact_len) {
+        const op = task.artifact[pos];
+        const next = instructionEnd(task.artifact[0..task.artifact_len], pos, task.artifact_len) orelse return .none;
+        const body = pos + 1;
+        if (op == @intFromEnum(Op.click_notify) or op == @intFromEnum(Op.click_launch) or op == @intFromEnum(Op.click_copy)) {
+            const event_id = task.artifact[body];
+            const length: usize = task.artifact[body + 1];
+            const value = task.artifact[body + 2 .. body + 2 + length];
+            if (event_id == id) {
+                if (op == @intFromEnum(Op.click_notify)) {
+                    if (hasPermission(task, permission_notify)) notifications.show(value);
+                } else if (op == @intFromEnum(Op.click_copy)) {
+                    if (hasPermission(task, permission_clipboard)) {
+                        state.clipboard = @splat(0);
+                        state.clipboard_len = @min(value.len, state.clipboard.len);
+                        @memcpy(state.clipboard[0..state.clipboard_len], value[0..state.clipboard_len]);
+                        notifications.show("Copied to clipboard");
+                    }
+                } else if (hasPermission(task, permission_app_launch)) return .{ .launch = value };
+            }
+        } else if (op == @intFromEnum(Op.click_theme) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_theme)) state.dark_theme = task.artifact[body + 1] != 0;
+        } else if (op == @intFromEnum(Op.click_file_write) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_fs_write)) {
+                const name_len: usize = task.artifact[body + 1];
+                const name = task.artifact[body + 2 .. body + 2 + name_len];
+                const length_pos = body + 2 + name_len;
+                const data_len: usize = get16(&task.artifact, length_pos);
+                const data = task.artifact[length_pos + 2 .. length_pos + 2 + data_len];
+                if (state.fs_mounted and validLeafName(name) and fat32.writeFileAt(state.fs_current_directory, name, data)) notifications.show("File saved") else notifications.show("Could not create file");
+            }
+        } else if (op == @intFromEnum(Op.click_file_delete) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_fs_write)) {
+                const name_len: usize = task.artifact[body + 1];
+                const name = task.artifact[body + 2 .. body + 2 + name_len];
+                if (state.fs_mounted and validLeafName(name) and fat32.deleteEntryAt(state.fs_current_directory, name)) notifications.show("File deleted") else notifications.show("Could not delete file");
+            }
+        } else if (op == @intFromEnum(Op.click_field_write) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_fs_write)) {
+                const field_id = task.artifact[body + 1];
+                const name_len: usize = task.artifact[body + 2];
+                const name = task.artifact[body + 3 .. body + 3 + name_len];
+                for (task.fields) |field| if (field.active and field.id == field_id) {
+                    if (state.fs_mounted and validLeafName(name) and fat32.writeFileAt(state.fs_current_directory, name, field.value[0..field.value_len])) notifications.show("File saved") else notifications.show("Could not save file");
+                    break;
+                };
+            }
+        }
+        pos = next;
+    }
+    return .none;
 }
 
 fn resetFileCache() void {
@@ -605,10 +1141,11 @@ fn get32(data: []const u8, offset: usize) u32 {
 
 /// Run the validated drawing bytecode into a bounded preview rectangle.
 pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
-    if (!preview_enabled or artifact_len < 5 or !std.mem.eql(u8, artifact[0..3], "ATH") or artifact[3] != 1) return;
+    if (!preview_enabled) return;
+    const layout = imageLayout(artifact[0..artifact_len]) orelse return;
     canvas.fillRect(x, y, width, height, canvas.color(255, 255, 255));
-    var pos: usize = 5;
-    var remaining: usize = artifact[4];
+    var pos = layout.code_start;
+    var remaining = layout.instruction_count;
     while (remaining != 0 and pos < artifact_len) : (remaining -= 1) {
         const op = artifact[pos];
         pos += 1;
@@ -671,6 +1208,33 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                     canvas.fillRoundedRect(x + rx, y + ry, draw_w, draw_h, @min(@as(u64, radius), @min(draw_w, draw_h) / 2), color);
                 }
                 pos += 14;
+            },
+            @intFromEnum(Op.button) => {
+                if (pos + 14 > artifact_len) return;
+                const id = artifact[pos];
+                const bx = get16(&artifact, pos + 1);
+                const by = get16(&artifact, pos + 3);
+                const bw = get16(&artifact, pos + 5);
+                const bh = get16(&artifact, pos + 7);
+                const color = toColor(get32(&artifact, pos + 9));
+                const length: usize = artifact[pos + 13];
+                pos += 14;
+                if (pos + length > artifact_len) return;
+                drawButton(x, y, width, height, id, bx, by, bw, bh, color, artifact[pos .. pos + length]);
+                pos += length;
+            },
+            @intFromEnum(Op.text_field) => {
+                if (pos + 10 > artifact_len) return;
+                const id = artifact[pos];
+                const fx = get16(&artifact, pos + 1);
+                const fy = get16(&artifact, pos + 3);
+                const fw = get16(&artifact, pos + 5);
+                const fh = get16(&artifact, pos + 7);
+                const length: usize = artifact[pos + 9];
+                pos += 10;
+                if (pos + length > artifact_len) return;
+                drawTextField(x, y, width, height, id, fx, fy, fw, fh, artifact[pos .. pos + length]);
+                pos += length;
             },
             @intFromEnum(Op.system_info), @intFromEnum(Op.network_info), @intFromEnum(Op.clock), @intFromEnum(Op.file_list), @intFromEnum(Op.memory_info), @intFromEnum(Op.device_info), @intFromEnum(Op.account_info) => {
                 if (pos + 8 > artifact_len) return;
@@ -795,6 +1359,71 @@ fn drawApiText(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, 
     const visible = @min(content.len, columns);
     if (visible == 0) return;
     font.drawText(origin_x + x, origin_y + y, content[0..visible], 1, color);
+}
+
+fn activeTask() ?*AppTask {
+    const pid = active_task_pid orelse return null;
+    for (&app_tasks) |*task| if (task.active and task.pid == pid) return task;
+    return null;
+}
+
+fn drawButton(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, id: u8, bx: u16, by: u16, bw: u16, bh: u16, color: u32, label: []const u8) void {
+    const left: u64 = bx;
+    const top: u64 = by;
+    if (left >= clip_w or top >= clip_h) return;
+    const width = @min(@as(u64, bw), clip_w - left);
+    const height = @min(@as(u64, bh), clip_h - top);
+    if (width == 0 or height == 0) return;
+    canvas.fillRoundedRect(origin_x + left, origin_y + top, width, height, @min(@as(u64, 5), @min(width, height) / 2), color);
+    const foreground = if (state.dark_theme) canvas.color(255, 255, 255) else canvas.color(24, 30, 40);
+    font.drawTextCentered(origin_x + left, origin_y + top, width, height, label[0..@min(label.len, @as(usize, @intCast(width / 6)))], 1, foreground);
+    if (activeTask()) |task| {
+        if (task.button_count < task.buttons.len) {
+            task.buttons[task.button_count] = .{ .id = id, .x = bx, .y = by, .w = bw, .h = bh };
+            task.button_count += 1;
+        }
+    }
+}
+
+fn drawTextField(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, id: u8, fx: u16, fy: u16, fw: u16, fh: u16, placeholder: []const u8) void {
+    const left: u64 = fx;
+    const top: u64 = fy;
+    if (left >= clip_w or top >= clip_h) return;
+    const width = @min(@as(u64, fw), clip_w - left);
+    const height = @min(@as(u64, fh), clip_h - top);
+    if (width < 8 or height < 8) return;
+    const task = activeTask() orelse return;
+    var field: ?*InputField = null;
+    for (&task.fields) |*candidate| if (candidate.active and candidate.id == id) {
+        field = candidate;
+        break;
+    };
+    if (field == null) {
+        for (&task.fields) |*candidate| if (!candidate.active) {
+            candidate.* = .{ .active = true, .id = id };
+            field = candidate;
+            break;
+        };
+    }
+    const input = field orelse return;
+    input.x = fx;
+    input.y = fy;
+    input.w = fw;
+    input.h = fh;
+    input.placeholder = @splat(0);
+    input.placeholder_len = @intCast(@min(placeholder.len, input.placeholder.len));
+    @memcpy(input.placeholder[0..input.placeholder_len], placeholder[0..input.placeholder_len]);
+    task.field_count += 1;
+    const focused = task.focused_field != null and task.focused_field.? == id;
+    const border = if (focused) canvas.color(70, 125, 220) else if (state.dark_theme) canvas.color(100, 100, 104) else canvas.color(170, 170, 175);
+    canvas.fillRoundedRect(origin_x + left, origin_y + top, width, height, 4, border);
+    canvas.fillRoundedRect(origin_x + left + 1, origin_y + top + 1, width -| 2, height -| 2, 3, if (state.dark_theme) canvas.color(25, 25, 27) else canvas.color(255, 255, 255));
+    const content = if (input.value_len == 0) input.placeholder[0..input.placeholder_len] else input.value[0..input.value_len];
+    const max_chars: usize = @intCast((width -| 12) / 6);
+    const start = content.len -| max_chars;
+    const ink = if (input.value_len == 0) canvas.color(130, 130, 135) else if (state.dark_theme) canvas.color(240, 240, 240) else canvas.color(30, 30, 30);
+    font.drawText(origin_x + left + 6, origin_y + top + (height -| 8) / 2, content[start..], 1, ink);
+    if (focused) canvas.fillRect(origin_x + left + 6 + @as(u64, @intCast(content.len - start)) * 6, origin_y + top + 4, 1, height -| 8, ink);
 }
 
 fn drawSystemInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {

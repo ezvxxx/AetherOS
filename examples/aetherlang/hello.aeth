@@ -1,0 +1,15 @@
+app "Hello AetherOS"
+version "1.0.0"
+icon 0x315fbd
+window 640 440
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.roundedPanel(20, 20, 560, 120, 10, 0xffffff);
+ui.label(40, 42, 0x20242b, "Hello from a native .ath app");
+os.memory(40, 78, 0x596273);
+ui.button(1, 40, 168, 180, 42, 0xe2e2e2, "Say hello");
+os.notifyOnClick(1, "Hello from AetherLang!");

@@ -593,6 +593,52 @@ fn createFolderIn(directory: u32) void {
     notifications.show("Could not find a free folder name");
 }
 
+fn isAthFile(entry: fat32.Entry) bool {
+    return (entry.attributes & 0x10) == 0 and entry.name_len >= 4 and std.ascii.eqlIgnoreCase(entry.name[entry.name_len - 4 .. entry.name_len], ".ath");
+}
+
+fn explorerEntryMenuRows() usize {
+    return if (isAthFile(explorer_target)) 7 else 6;
+}
+
+fn installAetherApp(entry: fat32.Entry, source_directory: u32) void {
+    if (!s.fs_mounted or !isAthFile(entry)) return;
+    const name = entry.name[0..entry.name_len];
+    const length = fat32.readFileAt(source_directory, name, &aetherlang.artifact) orelse {
+        notifications.show("Could not read this .ath package");
+        return;
+    };
+    if (aetherlang.inspectPackage(aetherlang.artifact[0..length]) == null) {
+        notifications.show("This .ath package is invalid");
+        return;
+    }
+    const root = fat32.rootCluster();
+    const home = fat32.changeDirectory(root, "home") orelse {
+        notifications.show("Could not find the home directory");
+        return;
+    };
+    const account = s.account_name[0..nameLen(&s.account_name)];
+    const account_directory = fat32.changeDirectory(home, account) orelse {
+        notifications.show("Could not find the active account folder");
+        return;
+    };
+    var apps_directory = fat32.changeDirectory(account_directory, "Applications");
+    if (apps_directory == null) {
+        if (!fat32.makeDirectory(account_directory, "Applications")) {
+            notifications.show("Could not create the Applications folder");
+            return;
+        }
+        apps_directory = fat32.changeDirectory(account_directory, "Applications");
+    }
+    const target_directory = apps_directory orelse {
+        notifications.show("Could not open the Applications folder");
+        return;
+    };
+    if (fat32.writeFileAt(target_directory, name, aetherlang.artifact[0..length])) {
+        notifications.show("App installed in Home/Applications");
+    } else notifications.show("Could not install this app");
+}
+
 fn navigateToPath(path: []const u8) void {
     if (!s.fs_mounted or path.len == 0 or path.len > s.fs_current_path.len) return;
     var directory = fat32.rootCluster();
@@ -736,7 +782,7 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
         }
         s.active_window = @intCast(index);
         menu_x = @min(x, s.fb.width -| 174);
-        desktop_menu_y = @min(y, s.fb.height -| 184);
+        desktop_menu_y = @min(y, s.fb.height -| @as(u64, @intCast(explorerEntryMenuRows())) * 30);
         desktop_menu = .explorer_entry;
         return;
     }
@@ -1007,6 +1053,10 @@ pub fn appTitle(app: s.App) []const u8 {
 
 pub fn launchApp(app: s.App) void {
     if (app == .none) return;
+    if (app == .settings) {
+        launchBuiltinAthApp("Settings", aetherlang.settings_image);
+        return;
+    }
     if (app == .system) {
         launchBuiltinAthApp("System Info", aetherlang.system_info_image);
         return;
@@ -1124,9 +1174,10 @@ fn openAetherTaskWindow(pid: u32) bool {
     }
     for (app_task_first_slot..s.windows.len) |index| {
         if (s.windows[index].open) continue;
-        const window_w = @min(@as(u64, 640), s.fb.width -| 24);
+        const package = (aetherlang.taskInfoByPid(pid) orelse return false).package;
+        const window_w = @min(@as(u64, package.window_width), s.fb.width -| 24);
         const stage_h = s.fb.height -| 54;
-        const window_h = @min(@as(u64, 440), s.fb.height -| 84);
+        const window_h = @min(@as(u64, package.window_height), s.fb.height -| 84);
         const offset = @as(u64, @intCast(index % 3));
         s.windows[index] = .{
             .app = .aether_runtime,
@@ -1411,7 +1462,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
         const rows: usize = switch (desktop_menu) {
             .background => 4,
             .shortcut => 3,
-            .explorer_entry => 6,
+            .explorer_entry => explorerEntryMenuRows(),
             .explorer_background => if (file_clipboard != null) 1 else 0,
             .desktop_file => 6,
             .app_picker => menu_apps.len,
@@ -1448,6 +1499,8 @@ pub fn handleMousePress(x: u64, y: u64) void {
                         refreshFileViews();
                     } else if (row == 5) {
                         openProperties(explorer_target);
+                    } else if (row == 6 and isAthFile(explorer_target)) {
+                        installAetherApp(explorer_target, explorer_target_directory);
                     }
                     desktop_menu = .none;
                 },
@@ -1565,6 +1618,15 @@ pub fn handleMousePress(x: u64, y: u64) void {
         }
         if (win.app == .settings and y >= win.y + 78 and y < win.y + 154) {
             s.dark_theme = x >= win.x + win.w / 2;
+            return;
+        }
+        if (win.app == .aether_runtime and win.task_id != 0 and y >= win.y + 30) {
+            const local_x: u16 = @intCast(@min(@as(u64, 0xffff), x -| (win.x + 12)));
+            const local_y: u16 = @intCast(@min(@as(u64, 0xffff), y -| (win.y + 38)));
+            if (aetherlang.dispatchMouse(win.task_id, local_x, local_y)) |action| switch (action) {
+                .none => {},
+                .launch => launchAppByName(action.launch),
+            };
             return;
         }
         if (win.app == .task_manager and y >= win.y + 38) {
@@ -1784,6 +1846,14 @@ pub fn handleMousePress(x: u64, y: u64) void {
     refreshDesktopFiles();
 }
 
+fn launchAppByName(name: []const u8) void {
+    for (menu_apps) |candidate| if (std.ascii.eqlIgnoreCase(appTitle(candidate), name)) {
+        launchApp(candidate);
+        return;
+    };
+    notifications.show("That app name is not installed");
+}
+
 pub fn drawWindow(index: usize) void {
     const win = s.windows[index];
     if (!win.open or win.minimized) return;
@@ -1831,8 +1901,11 @@ pub fn drawWindow(index: usize) void {
     } else if (win.app == .aether_runtime and win.task_id != 0) {
         const title_name = taskName(win.task_id) orelse "Aether App";
         const title_label = if (std.mem.endsWith(u8, title_name, ".ath")) title_name[0 .. title_name.len - 4] else title_name;
-        const visible = @min(title_label.len, @as(usize, @intCast((win.w -| 180) / 6)));
-        font.drawText(win.x + 72, win.y + 11, title_label[0..visible], 1, text);
+        const title_x = win.x + 72;
+        const title_color = if (aetherlang.taskInfoByPid(win.task_id)) |info| canvas.color(@truncate(info.package.icon_color >> 16), @truncate(info.package.icon_color >> 8), @truncate(info.package.icon_color)) else accent;
+        canvas.fillRoundedRect(title_x, win.y + 11, 10, 10, 5, title_color);
+        const visible = @min(title_label.len, @as(usize, @intCast((win.w -| 192) / 6)));
+        font.drawText(title_x + 16, win.y + 11, title_label[0..visible], 1, text);
         font.drawText(win.x + win.w -| 86, win.y + 11, "PID", 1, muted);
         font.drawTextNumber(win.x + win.w -| 68, win.y + 11, win.task_id, "", 0, muted);
     } else {
@@ -2166,10 +2239,10 @@ pub fn drawWindow(index: usize) void {
             font.drawText(preview_x + 8, sdk_y + 23, "const std = @import(\"std\");  const ui = @import(\"ui\");", 1, text);
             font.drawText(preview_x + 8, sdk_y + 39, "const bg: u32 = 0xf4f6fb;  const title = \"AetherOS\";", 1, text);
             font.drawText(preview_x + 8, sdk_y + 55, "Modules: std.ui / std.os / std.fs / std.graphics", 1, muted);
-            font.drawText(preview_x + 8, sdk_y + 71, "UI: panel(...) border(...) divider(...) circle(...) label(...) ", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 87, "OS: info(...) network(...) clock(...)  FS: list(...) readText(...) ", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 103, "@import(\"theme\") loads theme.alib from the current folder.", 1, muted);
-            font.drawText(preview_x + 8, sdk_y + 119, "Libraries export const values with: pub const primary = 0x...;", 1, muted);
+            font.drawText(preview_x + 8, sdk_y + 71, "UI: panel border divider circle label button textField", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 87, "Events: notify copy launch theme write delete", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 103, "OS: info network clock  FS: list readText + file writes", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 119, "Package: app/version/icon/permissions/window/redraw", 1, muted);
             if (aetherlang.status_len != 0) font.drawText(win.x + 14, win.y + win.h -| 19, aetherlang.status[0..aetherlang.status_len], 1, muted);
         },
         .aether_runtime => {
@@ -2206,6 +2279,7 @@ fn drawTaskManager(manager_index: usize, win: s.Window, cx: u64, cy: u64, text: 
     font.drawText(cx, cy + 14, "Application", 1, muted);
     font.drawText(cx + 278, cy + 14, "PID", 1, muted);
     font.drawText(cx + 350, cy + 14, "State", 1, muted);
+    font.drawText(cx + 430, cy + 14, "Version", 1, muted);
     var row: usize = 0;
     for (s.windows, 0..) |candidate, candidate_index| {
         if (!candidate.open or candidate_index == manager_index) continue;
@@ -2214,7 +2288,14 @@ fn drawTaskManager(manager_index: usize, win: s.Window, cx: u64, cy: u64, text: 
         const selected = task_manager_selection != null and task_manager_selection.? == candidate_index;
         if (selected) canvas.fillRoundedRect(cx -| 5, row_y -| 3, win.w -| 36, 20, 3, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(230, 230, 230));
         if (candidate.task_id != 0) {
-            if (taskName(candidate.task_id)) |name| font.drawText(cx, row_y, name, 1, if (selected) accent else text) else font.drawText(cx, row_y, "Aether App", 1, text);
+            const info = aetherlang.taskInfoByPid(candidate.task_id);
+            if (info) |task_info| {
+                canvas.fillRoundedRect(cx -| 2, row_y + 1, 8, 8, 4, canvas.color(@truncate(task_info.package.icon_color >> 16), @truncate(task_info.package.icon_color >> 8), @truncate(task_info.package.icon_color)));
+                font.drawText(cx + 12, row_y, task_info.package.name[0..task_info.package.name_len], 1, if (selected) accent else text);
+                var version: [24]u8 = undefined;
+                const version_text = std.fmt.bufPrint(&version, "{d}.{d}.{d}", .{ task_info.package.version[0], task_info.package.version[1], task_info.package.version[2] }) catch "?";
+                font.drawText(cx + 430, row_y, version_text, 1, muted);
+            } else font.drawText(cx, row_y, "Aether App", 1, text);
             font.drawTextNumber(cx + 278, row_y, candidate.task_id, "", 0, muted);
         } else {
             font.drawText(cx, row_y, appTitle(candidate.app), 1, if (selected) accent else text);
@@ -2230,7 +2311,7 @@ fn drawTaskManager(manager_index: usize, win: s.Window, cx: u64, cy: u64, text: 
 fn taskName(pid: u32) ?[]const u8 {
     for (0..aetherlang.task_capacity) |task_index| {
         const info = aetherlang.taskInfo(task_index) orelse continue;
-        if (info.pid == pid) return info.name[0..info.name_len];
+        if (info.pid == pid) return info.package.name[0..info.package.name_len];
     }
     return null;
 }
@@ -2351,7 +2432,7 @@ fn drawDesktopMenu() void {
     const rows: usize = switch (desktop_menu) {
         .background => 4,
         .shortcut => 3,
-        .explorer_entry => 6,
+        .explorer_entry => explorerEntryMenuRows(),
         .explorer_background => if (file_clipboard != null) 1 else 0,
         .desktop_file => 6,
         .app_picker => menu_apps.len,
@@ -2362,7 +2443,7 @@ fn drawDesktopMenu() void {
     canvas.fillRoundedRect(menu_x + 1, desktop_menu_y + 1, 162, height -| 2, 7, panel);
     switch (desktop_menu) {
         .explorer_entry => {
-            const labels = [_][]const u8{ "Open", "Rename", "Cut", "Copy", "Delete", "Properties" };
+            const labels = if (isAthFile(explorer_target)) &[_][]const u8{ "Open", "Rename", "Cut", "Copy", "Delete", "Properties", "Install App" } else &[_][]const u8{ "Open", "Rename", "Cut", "Copy", "Delete", "Properties" };
             for (labels, 0..) |label, i| font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(i)) * row_h + 9, label, 1, ink);
         },
         .background => {

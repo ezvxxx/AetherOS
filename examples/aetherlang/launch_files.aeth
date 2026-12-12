@@ -1,0 +1,16 @@
+app "Files Launcher"
+version "1.0.0"
+icon 0x3084e0
+permissions 0x14
+window 480 320
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.label(24, 24, 0x20242b, "Launch a built-in app");
+ui.button(1, 24, 72, 180, 44, 0xe2e2e2, "Open Files");
+os.launchOnClick(1, "Files");
+ui.button(2, 24, 128, 180, 44, 0xe2e2e2, "Open Terminal");
+os.launchOnClick(2, "Terminal");
