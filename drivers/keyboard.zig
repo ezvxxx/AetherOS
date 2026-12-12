@@ -17,6 +17,48 @@ const search = @import("../apps/search.zig");
 const std = @import("std");
 
 pub var active_window_only_update = false;
+var shell_script_depth: u8 = 0;
+var shell_script_status: [64]u8 = @splat(0);
+
+fn runShellScript(name: []const u8) []const u8 {
+    if (shell_script_depth >= 4) return "Shell script nesting is limited to 4";
+    if (!s.fs_mounted) return "Mount a disk before running a shell script";
+    shell_script_depth += 1;
+    defer shell_script_depth -= 1;
+
+    refreshFilesystemListing();
+    var file_size: ?usize = null;
+    for (s.fs_entries[0..s.fs_entry_count]) |entry| {
+        if ((entry.attributes & 0x10) == 0 and std.mem.eql(u8, entry.name[0..entry.name_len], name)) {
+            file_size = std.math.cast(usize, entry.size);
+            break;
+        }
+    }
+    const size = file_size orelse return "Shell script not found";
+    if (size == 0 or size > 64 * 1024) return "Shell script must be between 1 byte and 64 KiB";
+    const page_count = (size + 4095) / 4096;
+    const source = vm.allocatePages(page_count) orelse return "Not enough memory to read shell script";
+    defer for (0..page_count) |page| vm.freePage(@intFromPtr(source) + @as(u64, @intCast(page)) * 4096);
+    const actual_size = fat32.readFileAt(s.fs_current_directory, name, source[0..size]) orelse return "Could not read shell script";
+    if (actual_size != size) return "Shell script read was incomplete";
+
+    var command_count: usize = 0;
+    var lines = std.mem.splitScalar(u8, source[0..size], '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        if (bytesEqual(line, "exit") or startsWith(line, "exit ")) break;
+        if (line.len > s.terminal_line.len) return "Shell command line exceeds 80 characters";
+        if (command_count == 128) return "Shell script command limit is 128";
+        @memset(&s.terminal_line, 0);
+        @memcpy(s.terminal_line[0..line.len], line);
+        s.terminal_len = line.len;
+        s.terminal_cursor = line.len;
+        runTerminalCommand();
+        command_count += 1;
+    }
+    return std.fmt.bufPrint(&shell_script_status, "Script finished ({d} commands)", .{command_count}) catch "Script finished";
+}
 
 pub fn keyAscii(code: u8, shifted: bool, num_lock: bool) u8 {
     return switch (code) {
@@ -268,7 +310,7 @@ pub fn runTerminalCommand() void {
     if (startsWith(command, "edit ")) {
         if (editor.open(command[5..])) desktop.launchApp(.editor) else s.terminal_reply = "Cannot open that file name";
     } else if (bytesEqual(command, "help")) {
-        s.terminal_reply = "help ls cd DIR pwd mkdir DIR cat NAME touch NAME write NAME TEXT rm NAME edit NAME run FILE.ELF run demo ps irq devices acpi usb mount usb mount ide audio beep play FILE.WAV volume 0-100 game users whoami useradd NAME su NAME shutdown reboot sleep hibernate panic clear about";
+        s.terminal_reply = "help ls cd DIR pwd mkdir DIR cat NAME touch NAME write NAME TEXT rm NAME edit NAME sh FILE.SH run FILE.ELF run demo ps irq devices acpi usb mount usb mount ide audio beep play FILE.WAV volume 0-100 game users whoami useradd NAME su NAME shutdown reboot sleep hibernate panic clear about";
     } else if (bytesEqual(command, "panic")) {
         @panic("Kernel panic requested by terminal command");
     } else if (bytesEqual(command, "mount usb")) {
@@ -303,12 +345,24 @@ pub fn runTerminalCommand() void {
         s.terminal_reply = if (acpi.hibernateSupported()) "Hibernate requested" else "Hibernate unavailable; no hibernation image support";
     } else if (bytesEqual(command, "about")) {
         s.terminal_reply = if (s.fs_mounted) "AetherOS Zig; filesystem mounted" else "AetherOS Zig; no disk";
+    } else if (startsWith(command, "sh ")) {
+        s.terminal_reply = runShellScript(command[3..]);
+    } else if (startsWith(command, "source ")) {
+        s.terminal_reply = runShellScript(command[7..]);
+    } else if (startsWith(command, "./") and isShellScriptName(command[2..])) {
+        s.terminal_reply = runShellScript(command[2..]);
+    } else if (bytesEqual(command, "echo")) {
+        s.terminal_reply = "";
+    } else if (startsWith(command, "echo ")) {
+        s.terminal_reply = command[5..];
     } else if (bytesEqual(command, "run demo")) {
         s.terminal_reply = process.runDemo() orelse "Could not start isolated user processes";
     } else if (startsWith(command, "run ")) {
         const name = command[4..];
         if (!s.fs_mounted) {
             s.terminal_reply = "Mount a disk before running an app";
+        } else if (isShellScriptName(name)) {
+            s.terminal_reply = runShellScript(name);
         } else if (std.mem.endsWith(u8, name, ".elf") or std.mem.endsWith(u8, name, ".ELF")) {
             s.terminal_reply = runElfFile(name);
         } else if (desktop.launchAetherAppFile(name, s.fs_current_directory)) {
@@ -384,6 +438,12 @@ pub fn runTerminalCommand() void {
 
 pub fn startsWith(value: []const u8, prefix: []const u8) bool {
     return value.len >= prefix.len and bytesEqual(value[0..prefix.len], prefix);
+}
+
+fn isShellScriptName(name: []const u8) bool {
+    if (name.len < 3) return false;
+    const extension = name[name.len - 3 ..];
+    return bytesEqual(extension, ".sh") or bytesEqual(extension, ".SH");
 }
 
 fn stringLen(value: []const u8) usize {

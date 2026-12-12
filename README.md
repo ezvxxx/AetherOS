@@ -31,6 +31,7 @@ AetherOS is an experimental x86-64 operating system with its own UEFI loader, a 
 - xHCI USB mass-storage hot-plug
 - Ethernet networking and an HTML/CSS browser
 - AetherLang Studio for building `.ath` apps
+- Basic `.sh` scripts with comments and sequential built-in commands
 
 ## Build on Windows
 
@@ -76,6 +77,20 @@ std.os.info(36, 72, blue);
 ```
 
 Build it in Studio to create an `.ath` app.
+
+## Run a shell script
+
+Create a `.sh` file in the current directory with one AetherOS command per line:
+
+```sh
+#!/bin/sh
+# A tiny AetherOS script
+echo Hello from a script
+pwd
+ls
+```
+
+Run it from Terminal with `sh hello.sh` (or `./hello.sh`). Scripts support blank lines, full-line comments, and up to 128 sequential commands. This is a small AetherOS command runner, not a complete POSIX shell: variables, pipes, redirection, and control-flow syntax are not supported.
 
 ## Run a user-mode ELF
 
