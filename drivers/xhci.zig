@@ -556,10 +556,24 @@ pub fn diagnosticText() []const u8 {
 pub fn capacityBlocks() u32 {
     return storage_blocks;
 }
+pub fn capacityBytes() u64 {
+    return @as(u64, storage_blocks) * 512;
+}
+pub fn storagePort() ?u8 {
+    return if (storage_ready) storage_port else null;
+}
 pub fn flushStorage() bool {
     if (!storage_ready) return false;
     const command = [_]u8{ 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     return botCommand(&command, false, &.{});
+}
+pub fn ejectStorage() bool {
+    if (!storage_ready or !flushStorage()) return false;
+    const command = [_]u8{ 0x1b, 0, 0, 0, 0x02, 0, 0, 0, 0, 0 };
+    if (!botCommand(&command, false, &.{})) return false;
+    releaseStorageSlot();
+    diagnostic = "USB storage safely ejected";
+    return true;
 }
 pub fn readSector(lba: u32, output: *[512]u8) bool {
     if (!storage_ready or lba >= storage_blocks) return false;

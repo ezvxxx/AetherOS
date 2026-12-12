@@ -33,7 +33,7 @@ var top_menu: TopMenu = .none;
 const file_menu_items = [_][]const u8{ "New Window", "New Folder", "Close Window" };
 const edit_menu_items = [_][]const u8{ "Cut", "Copy", "Paste" };
 const view_menu_items = [_][]const u8{ "Refresh", "Light Theme", "Dark Theme", "Show Desktop" };
-const go_menu_items = [_][]const u8{ "Home", "Desktop", "Computer", "USB Drive" };
+const go_menu_items = [_][]const u8{ "Home", "Desktop", "Computer", "USB Drive", "Eject USB" };
 const window_menu_items = [_][]const u8{ "Files", "Settings", "Terminal", "Text Editor", "System Info", "Browser", "Image Viewer", "Aether Dodge", "Users", "AetherLang Studio", "Aether App", "Media Player", "Zip Tool", "Task Manager", "Network Status", "About AetherOS", "Minimize", "Maximize", "Close" };
 const help_menu_items = [_][]const u8{"About AetherOS"};
 const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool, .task_manager, .network_status, .about };
@@ -69,6 +69,17 @@ var rename_len: usize = 0;
 var renaming_file = false;
 var explorer_target: fat32.Entry = .{};
 var explorer_target_directory: u32 = 2;
+var explorer_drag_entry: ?fat32.Entry = null;
+var explorer_drag_directory: u32 = 0;
+var explorer_drag_source_window: usize = 0;
+var explorer_drag_press_x: u64 = 0;
+var explorer_drag_press_y: u64 = 0;
+var explorer_dragged = false;
+var selected_explorer_entry: ?fat32.Entry = null;
+var selected_explorer_directory: u32 = 0;
+var last_explorer_click: ?fat32.Entry = null;
+var last_explorer_click_directory: u32 = 0;
+var last_explorer_click_tick: u64 = 0;
 const ClipboardEntry = struct { entry: fat32.Entry, directory: u32, cut: bool };
 var file_clipboard: ?ClipboardEntry = null;
 var properties_entry: ?fat32.Entry = null;
@@ -185,6 +196,33 @@ pub fn usbStorageRemoved() void {
     const restored = fat32.mountPrimary();
     resetMountedFilesystemView(restored);
     notifications.show(if (restored) "USB removed; returned to system disk" else "USB removed; no disk is available");
+}
+
+pub fn ejectUsbStorage() void {
+    if (!usb.storageReady()) {
+        notifications.show("No USB storage device is connected");
+        return;
+    }
+    if (fat32.primaryDevice() == 2) {
+        notifications.show("Cannot eject the disk AetherOS is running from");
+        return;
+    }
+    if (fat32.usbSelected()) {
+        if (!usb.flushStorage()) {
+            notifications.show("Could not flush USB drive; eject cancelled");
+            return;
+        }
+        if (!fat32.mountPrimary()) {
+            notifications.show("Could not switch back to the system disk");
+            return;
+        }
+        resetMountedFilesystemView(true);
+    }
+    if (!usb.ejectStorage()) {
+        notifications.show("USB eject failed; the device is still active");
+        return;
+    }
+    notifications.show("USB drive safely ejected");
 }
 
 fn selectFilesystemVolume(use_usb: bool) void {
@@ -733,6 +771,7 @@ fn activateTopMenuItem(menu: TopMenu, row: usize) void {
             },
             2 => navigateToPath("/"),
             3 => selectFilesystemVolume(true),
+            4 => ejectUsbStorage(),
             else => {},
         },
         .window => {
@@ -804,6 +843,12 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
 }
 
 pub fn handleMouseMove(x: u64, y: u64) void {
+    if (explorer_drag_entry != null) {
+        if (x > explorer_drag_press_x + 5 or explorer_drag_press_x > x + 5 or y > explorer_drag_press_y + 5 or explorer_drag_press_y > y + 5) explorer_dragged = true;
+        if (explorer_dragged) {
+            if (findDropTarget(x, y, explorer_drag_source_window)) |target| s.active_window = @intCast(target);
+        }
+    }
     if (dragging_shortcut) |index| {
         if (index >= shortcut_count) return;
         if (x > shortcut_press_x + 4 or shortcut_press_x > x + 4 or y > shortcut_press_y + 4 or shortcut_press_y > y + 4) shortcut_dragged = true;
@@ -823,10 +868,38 @@ pub fn handleMouseMove(x: u64, y: u64) void {
 }
 
 pub fn isShortcutDragging() bool {
-    return (dragging_shortcut != null or dragging_file != null) and shortcut_dragged;
+    return ((dragging_shortcut != null or dragging_file != null) and shortcut_dragged) or (explorer_drag_entry != null and explorer_dragged);
 }
 
-pub fn handleMouseRelease() void {
+pub fn handleMouseRelease(x: u64, y: u64) void {
+    if (explorer_drag_entry) |entry| {
+        if (explorer_dragged) {
+            if (findDropTarget(x, y, explorer_drag_source_window)) |target| {
+                if (!dropFileOnWindow(target, entry, explorer_drag_directory)) notifications.show("This app cannot open that file type");
+            } else notifications.show("Drop the file onto an open app window");
+            last_explorer_click = null;
+        } else {
+            selected_explorer_entry = entry;
+            selected_explorer_directory = explorer_drag_directory;
+            if (last_explorer_click) |previous| {
+                if (previous.name_len == entry.name_len and std.mem.eql(u8, previous.name[0..previous.name_len], entry.name[0..entry.name_len]) and last_explorer_click_directory == explorer_drag_directory and s.uptime() -| last_explorer_click_tick <= 60) {
+                    openFile(entry.name[0..entry.name_len], explorer_drag_directory);
+                    last_explorer_click = null;
+                } else {
+                    last_explorer_click = entry;
+                    last_explorer_click_directory = explorer_drag_directory;
+                    last_explorer_click_tick = s.uptime();
+                }
+            } else {
+                last_explorer_click = entry;
+                last_explorer_click_directory = explorer_drag_directory;
+                last_explorer_click_tick = s.uptime();
+            }
+        }
+        explorer_drag_entry = null;
+        explorer_dragged = false;
+        return;
+    }
     if (dragging_shortcut) |index| {
         if (!shortcut_dragged) {
             const now = s.uptime();
@@ -1393,7 +1466,77 @@ fn openFile(name: []const u8, directory: u32) void {
     }
 }
 
+fn findDropTarget(x: u64, y: u64, source_window: usize) ?usize {
+    const entry = explorer_drag_entry orelse return null;
+    if ((entry.attributes & 0x10) != 0) return null;
+    var order: [s.windows.len]usize = undefined;
+    for (0..order.len) |i| order[i] = i;
+    if (s.active_window >= 0) {
+        const active: usize = @intCast(s.active_window);
+        for (0..s.windows.len) |offset| order[offset] = (active + 1 + offset) % s.windows.len;
+    }
+    var offset = order.len;
+    while (offset > 0) {
+        offset -= 1;
+        const index = order[offset];
+        if (index == source_window) continue;
+        const win = s.windows[index];
+        if (!win.open or win.minimized or x < win.x or x >= win.x + win.w or y < win.y or y >= win.y + win.h) continue;
+        if (!canAcceptDroppedFile(win.app, entry.name[0..entry.name_len])) continue;
+        return index;
+    }
+    return null;
+}
+
+fn canAcceptDroppedFile(app: s.App, name: []const u8) bool {
+    return switch (app) {
+        .editor => true,
+        .image_viewer => viewer.supportsName(name),
+        .media_player => media_player.isMediaName(name),
+        .zip_tool => zip_tool.isZipName(name),
+        else => false,
+    };
+}
+
+fn dropFileOnWindow(index: usize, entry: fat32.Entry, directory: u32) bool {
+    if (index >= s.windows.len) return false;
+    const name = entry.name[0..entry.name_len];
+    switch (s.windows[index].app) {
+        .editor => {
+            if (!editor.open(name)) return false;
+            launchApp(.editor);
+            return true;
+        },
+        .image_viewer => {
+            if (!viewer.supportsName(name) or !viewer.loadFromDisk(name, directory)) return false;
+            launchApp(.image_viewer);
+            return true;
+        },
+        .media_player => {
+            if (!media_player.isMediaName(name)) return false;
+            launchApp(.media_player);
+            media_player.openFile(directory, name);
+            return true;
+        },
+        .zip_tool => {
+            if (!zip_tool.isZipName(name)) return false;
+            launchApp(.zip_tool);
+            zip_tool.start(directory);
+            zip_tool.setMode(.preview);
+            if (!zip_tool.openArchive(name)) return false;
+            return true;
+        },
+        else => return false,
+    }
+}
+
 pub fn handleMousePress(x: u64, y: u64) void {
+    if (s.screen_locked) {
+        const button_x = s.fb.width / 2 -| 72;
+        const button_y = s.fb.height / 2 +| 62;
+        if (x >= button_x and x < button_x + 144 and y >= button_y and y < button_y + 40) unlockScreen();
+        return;
+    }
     if (properties_open) {
         properties_open = false;
         properties_entry = null;
@@ -1423,16 +1566,21 @@ pub fn handleMousePress(x: u64, y: u64) void {
             const offset_y = y - menu_y;
             if (offset_y >= 520 and offset_y < 556) {
                 s.start_menu_open = false;
-                if (!acpi.sleep()) notifications.show("Sleep is unavailable on this firmware");
+                s.screen_locked = true;
                 return;
             }
             if (offset_y >= 556 and offset_y < 592) {
+                s.start_menu_open = false;
+                if (!acpi.sleep()) notifications.show("Sleep is unavailable on this firmware");
+                return;
+            }
+            if (offset_y >= 592 and offset_y < 628) {
                 if (!acpi.canShutdown()) return;
                 s.start_menu_open = false;
                 acpi.shutdown();
                 return;
             }
-            if (offset_y >= 592 and offset_y < 628) {
+            if (offset_y >= 628 and offset_y < 664) {
                 s.start_menu_open = false;
                 acpi.reboot();
                 return;
@@ -1766,10 +1914,12 @@ pub fn handleMousePress(x: u64, y: u64) void {
             if (x >= search_x) {
                 search.focused = true;
             } else if (x >= win.x + 18) {
-                if (usb.storageReady() and fat32.primaryDevice() != 2 and x < win.x + 54) {
+                if (usb.storageReady() and fat32.primaryDevice() != 2 and x < win.x + 48) {
                     selectFilesystemVolume(!fat32.usbSelected());
+                } else if (usb.storageReady() and fat32.primaryDevice() != 2 and x < win.x + 102) {
+                    ejectUsbStorage();
                 } else {
-                    const path_start = win.x + 18 + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 36) else 0);
+                    const path_start = win.x + 18 + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 84) else 0);
                     if (x >= path_start) {
                         const character_index: usize = @intCast((x - path_start) / 6);
                         if (character_index < s.fs_current_path_len) navigateExplorerPath(explorerPathComponentAt(character_index));
@@ -1803,7 +1953,14 @@ pub fn handleMousePress(x: u64, y: u64) void {
                         s.scroll_offset = 0;
                         s.fs_entry_count = fat32.listDirectory(next, &s.fs_entries);
                     }
-                } else openFile(name, s.fs_current_directory);
+                } else {
+                    explorer_drag_entry = entry;
+                    explorer_drag_directory = s.fs_current_directory;
+                    explorer_drag_source_window = index;
+                    explorer_drag_press_x = x;
+                    explorer_drag_press_y = y;
+                    explorer_dragged = false;
+                }
                 return;
             }
         }
@@ -1933,8 +2090,10 @@ pub fn drawWindow(index: usize) void {
                     const volume_label = if (fat32.usbSelected()) "USB" else "Disk";
                     canvas.fillRoundedRect(cx -| 4, win.y + 39, 32, 22, 4, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(232, 232, 232));
                     font.drawText(cx + 2, win.y + 47, volume_label, 1, text);
+                    canvas.fillRoundedRect(win.x + 50, win.y + 39, 48, 22, 4, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(232, 232, 232));
+                    font.drawText(win.x + 55, win.y + 47, "Eject", 1, text);
                 }
-                const path_start = cx + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 36) else 0);
+                const path_start = cx + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 84) else 0);
                 for (s.fs_current_path[0..s.fs_current_path_len], 0..) |ch, i| {
                     const path_x = path_start + @as(u64, @intCast(i)) * 6;
                     if (path_x + 6 >= search_x -| 8) break;
@@ -1965,6 +2124,9 @@ pub fn drawWindow(index: usize) void {
                     for (s.fs_entries[0..s.fs_entry_count], 0..) |entry, item_index| {
                         const row_y = win.y + 72 + @as(u64, @intCast(item_index)) * 20 -| @as(u64, @intCast(s.scroll_offset));
                         if (row_y > win.y + win.h -| 32) break;
+                        if (selected_explorer_directory == s.fs_current_directory and selected_explorer_entry != null and selected_explorer_entry.?.name_len == entry.name_len and std.mem.eql(u8, selected_explorer_entry.?.name[0..entry.name_len], entry.name[0..entry.name_len])) {
+                            canvas.fillRoundedRect(cx -| 5, row_y -| 3, win.w -| 36, 18, 4, if (s.dark_theme) canvas.color(59, 59, 62) else canvas.color(224, 228, 234));
+                        }
                         if (isRenamingEntry(entry, s.fs_current_directory)) {
                             drawInlineRename(cx -| 4, row_y -| 3, win.w -| 48, 18, text);
                         } else {
@@ -1975,6 +2137,7 @@ pub fn drawWindow(index: usize) void {
                 }
                 if (search.query_len == 0 and s.fs_entry_count == 0) font.drawText(cx, win.y + 72, "(empty)", 1, muted);
             }
+            font.drawText(cx, win.y + win.h -| 20, "Double-click to open; drag a file onto an app", 1, muted);
         },
         .settings => {
             font.drawText(cx, cy, "Personalization", 1, text);
@@ -2343,6 +2506,10 @@ pub fn drawActiveWindow() ?usize {
 }
 
 pub fn drawDesktop() void {
+    if (s.screen_locked) {
+        drawLockScreen();
+        return;
+    }
     const bg = if (s.dark_theme) canvas.color(16, 16, 18) else canvas.color(250, 250, 250);
     canvas.fillRect(0, 0, s.fb.width, s.fb.height, bg);
     bmp.drawWallpaper();
@@ -2361,8 +2528,37 @@ pub fn drawDesktop() void {
     drawDesktopMenu();
     drawTaskSwitcher();
 
+    if (explorer_dragged) if (explorer_drag_entry) |entry| {
+        const label = entry.name[0..@min(entry.name_len, 40)];
+        const ghost_x = @min(s.mouse_x +| 16, s.fb.width -| 252);
+        const ghost_y = @min(s.mouse_y +| 12, s.fb.height -| 32);
+        canvas.fillRoundedRect(ghost_x, ghost_y, 244, 24, 5, if (s.dark_theme) canvas.color(54, 58, 66) else canvas.color(226, 230, 236));
+        font.drawText(ghost_x + 8, ghost_y + 8, label, 1, if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(32, 36, 44));
+    };
+
     drawDock();
     notifications.draw();
+}
+
+fn drawLockScreen() void {
+    const background = if (s.dark_theme) canvas.color(19, 22, 28) else canvas.color(237, 240, 245);
+    const foreground = if (s.dark_theme) canvas.color(247, 248, 250) else canvas.color(30, 35, 44);
+    const muted = if (s.dark_theme) canvas.color(177, 184, 195) else canvas.color(91, 101, 116);
+    const button = if (s.dark_theme) canvas.color(65, 72, 84) else canvas.color(218, 223, 231);
+    canvas.fillRect(0, 0, s.fb.width, s.fb.height, background);
+    font.drawTextCentered(0, s.fb.height / 2 -| 96, s.fb.width, 20, s.clock_time[0..s.clock_time_len], 2, foreground);
+    font.drawTextCentered(0, s.fb.height / 2 -| 60, s.fb.width, 14, &s.clock_date, 1, muted);
+    font.drawTextCentered(0, s.fb.height / 2 -| 25, s.fb.width, 14, s.account_name[0..nameLen(&s.account_name)], 1, foreground);
+    font.drawTextCentered(0, s.fb.height / 2, s.fb.width, 14, "AetherOS is locked", 1, muted);
+    const button_x = s.fb.width / 2 -| 72;
+    const button_y = s.fb.height / 2 +| 62;
+    canvas.fillRoundedRect(button_x, button_y, 144, 40, 9, button);
+    font.drawTextCentered(button_x, button_y, 144, 40, "Unlock", 1, foreground);
+    font.drawTextCentered(0, button_y + 52, s.fb.width, 12, "Press Enter or click Unlock", 1, muted);
+}
+
+pub fn unlockScreen() void {
+    s.screen_locked = false;
 }
 
 pub fn drawTopBar() void {
@@ -2739,8 +2935,9 @@ pub fn drawDock() void {
             visible_row += 1;
         }
         if (visible_row == 0) font.drawText(28, menu_y + 88, "No matching apps", 1, muted);
-        font.drawText(52, menu_y + 532, "Sleep", 1, if (acpi.sleepSupported()) white else muted);
-        font.drawText(52, menu_y + 568, "Shut down", 1, if (acpi.canShutdown()) white else muted);
-        font.drawText(52, menu_y + 604, "Restart", 1, white);
+        font.drawText(52, menu_y + 532, "Lock screen", 1, white);
+        font.drawText(52, menu_y + 568, "Sleep", 1, if (acpi.sleepSupported()) white else muted);
+        font.drawText(52, menu_y + 604, "Shut down", 1, if (acpi.canShutdown()) white else muted);
+        font.drawText(52, menu_y + 640, "Restart", 1, white);
     }
 }

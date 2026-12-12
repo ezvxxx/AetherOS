@@ -656,7 +656,7 @@ pub fn pollKeyboard() bool {
         const code = scan & 0x7f;
         if (extended and code == 0x2a) continue; // Print Screen's synthetic Shift key.
         if (extended and code == 0x37) {
-            if (!released) {
+            if (!released and !s.screen_locked) {
                 s.screenshot_requested = true;
                 changed = true;
             }
@@ -699,6 +699,7 @@ pub fn pollKeyboard() bool {
             continue;
         }
         if (extended and (code == 0x5b or code == 0x5c)) {
+            if (s.screen_locked) continue;
             const win_bit: u8 = if (code == 0x5b) 1 else 2;
             if (!released) {
                 if (s.keyboard_win_mask == 0) s.keyboard_win_used = false;
@@ -715,6 +716,14 @@ pub fn pollKeyboard() bool {
             continue;
         }
         if (released) continue;
+
+        if (s.screen_locked) {
+            if (!extended and code == 0x1c) {
+                desktop.unlockScreen();
+                changed = true;
+            }
+            continue;
+        }
 
         // A later pressed key in the same interrupt batch may be a desktop
         // shortcut. Clear the partial-redraw hint before classifying it.

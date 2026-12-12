@@ -6,6 +6,7 @@ const state = @import("../system/state.zig");
 const fat32 = @import("../fs/storage.zig");
 const pmm = @import("../memory/pmm.zig");
 const notifications = @import("../system/notifications.zig");
+const usb = @import("../drivers/usb.zig");
 
 pub const max_artifact = 4096;
 pub const system_info_image = @embedFile("builtin/system_info.ath");
@@ -1552,11 +1553,22 @@ fn drawMemoryInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u1
 }
 
 fn drawDeviceInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {
-    var line: [80]u8 = undefined;
+    var line: [120]u8 = undefined;
     drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, "Processor: x86-64");
     drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, if (state.boot_is_uefi) "Firmware: UEFI" else "Firmware: BIOS");
-    const usb = std.fmt.bufPrint(&line, "USB: {d} controller(s), {d} connected", .{ state.usb_controller_count, state.usb_connected_ports }) catch return;
-    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 32, color, usb);
+    if (usb.controllers().len != 0) {
+        const controller = usb.controllers()[0];
+        const details = std.fmt.bufPrint(&line, "USB {s} PCI {X}:{X}; {d} connected port(s)", .{ usb.controllerName(controller), controller.vendor_id, controller.device_id, state.usb_connected_ports }) catch return;
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 32, color, details);
+    } else {
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 32, color, "USB host controller not detected");
+    }
+    if (usb.storageCapacityBytes() != 0) {
+        const capacity_mib = usb.storageCapacityBytes() / (1024 * 1024);
+        const port: u16 = @as(u16, usb.storagePort() orelse 0) + 1;
+        const storage_line = std.fmt.bufPrint(&line, "USB mass storage: {d} MiB, port {d}", .{ capacity_mib, port }) catch return;
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 48, color, storage_line);
+    } else drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 48, color, if (state.usb_connected_ports != 0) "No supported USB storage device" else "No USB storage device connected");
 }
 
 fn drawAccountInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {

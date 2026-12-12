@@ -112,6 +112,17 @@ pub fn storageReady() bool {
 pub fn flushStorage() bool {
     return xhci.flushStorage();
 }
+pub fn ejectStorage() bool {
+    if (!storage_found or !xhci.ejectStorage()) return false;
+    storage_found = false;
+    return true;
+}
+pub fn storageCapacityBytes() u64 {
+    return if (storage_found) xhci.capacityBytes() else 0;
+}
+pub fn storagePort() ?u8 {
+    return xhci.storagePort();
+}
 pub fn readSector(lba: u32, output: *[512]u8) bool {
     return xhci.readSector(lba, output);
 }

@@ -57,7 +57,7 @@ pub fn pollMouse() Update {
         if ((pressed & 8) != 0) { desktop.launchApp(.terminal); update.desktop_changed = true; }
         if ((pressed & 16) != 0) { s.start_menu_open = !s.start_menu_open; update.desktop_changed = true; }
         if ((s.mouse_buttons & 1) == 0 and (old_buttons & 1) != 0) {
-            desktop.handleMouseRelease();
+            desktop.handleMouseRelease(@intCast(clamped_x), @intCast(clamped_y));
             s.dragging = false;
             if (s.active_window >= 0) s.windows[@intCast(s.active_window)].resizing = false;
             update.desktop_changed = true;

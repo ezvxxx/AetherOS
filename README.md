@@ -29,6 +29,9 @@ AetherOS is an experimental x86-64 operating system with its own UEFI loader, a 
 - Desktop with Files, Terminal, Text Editor, Settings, and other apps
 - ext2, FAT32, and experimental native APFS support
 - xHCI USB mass-storage hot-plug
+- USB controller and storage details, plus a flush-before-eject action
+- Drag files from Explorer into Text Editor, Image Viewer, Media Player, or Zip Tool
+- Visual lock screen (password authentication is not implemented)
 - Ethernet networking and an HTML/CSS browser
 - AetherLang Studio for building `.ath` apps
 - System Info, Users, Network Status, and About are precompiled `.ath` apps embedded in the OS

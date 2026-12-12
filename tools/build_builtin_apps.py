@@ -70,12 +70,13 @@ ACCENT = 0x315FBD
 BACKGROUND = 0xF4F6FB
 
 APPS = {
-    "system_info.ath": app("System Info", "1.0.0", 0x32919E, 0, 640, 440, [
+    "system_info.ath": app("System Info", "1.0.0", 0x32919E, 0, 640, 470, [
         clear(BACKGROUND), panel(14, 12, 568, 46, 8, ACCENT), text(30, 30, CARD, "System Information"),
         panel(14, 68, 568, 102, 8, CARD), os_call(7, 28, 82, INK),
         panel(14, 178, 275, 82, 8, CARD), os_call(13, 28, 192, INK),
         panel(299, 178, 283, 82, 8, CARD), os_call(15, 313, 192, INK),
-        panel(14, 268, 568, 94, 8, CARD), os_call(14, 28, 282, MUTED), os_call(8, 28, 330, ACCENT),
+        panel(14, 268, 568, 92, 8, CARD), os_call(14, 28, 282, MUTED),
+        panel(14, 366, 568, 70, 8, CARD), text(28, 378, MUTED, "Network connection"), os_call(8, 28, 400, ACCENT),
     ]),
     "users.ath": app("Users", "1.0.0", 0x419D7B, 0, 640, 440, [
         clear(BACKGROUND), panel(14, 12, 568, 46, 8, ACCENT), text(30, 30, CARD, "Users and account"),

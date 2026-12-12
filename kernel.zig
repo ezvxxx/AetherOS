@@ -198,8 +198,13 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
                 frame_trace_pending = false;
             }
         } else if (clock_changed) {
-            desktop.drawTopBar();
-            canvas.presentRegion(0, 0, state.fb.width, 28);
+            if (state.screen_locked) {
+                desktop.drawDesktop();
+                canvas.presentFrame();
+            } else {
+                desktop.drawTopBar();
+                canvas.presentRegion(0, 0, state.fb.width, 28);
+            }
         }
         if (state.screenshot_requested) {
             state.screenshot_requested = false;
