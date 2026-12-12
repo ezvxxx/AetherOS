@@ -33,7 +33,7 @@ var top_menu: TopMenu = .none;
 const file_menu_items = [_][]const u8{ "New Window", "New Folder", "Close Window" };
 const edit_menu_items = [_][]const u8{ "Cut", "Copy", "Paste" };
 const view_menu_items = [_][]const u8{ "Refresh", "Light Theme", "Dark Theme", "Show Desktop" };
-const go_menu_items = [_][]const u8{ "Home", "Desktop", "Computer" };
+const go_menu_items = [_][]const u8{ "Home", "Desktop", "Computer", "USB Drive" };
 const window_menu_items = [_][]const u8{ "Files", "Settings", "Terminal", "Text Editor", "System Info", "Browser", "Image Viewer", "Aether Dodge", "Users", "AetherLang Studio", "Aether App", "Media Player", "Zip Tool", "Minimize", "Maximize", "Close" };
 const help_menu_items = [_][]const u8{"About AetherOS"};
 const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool };
@@ -164,7 +164,47 @@ fn openProperties(entry: fat32.Entry) void {
 fn refreshFileViews() void {
     s.fs_entry_count = fat32.listDirectory(s.fs_current_directory, &s.fs_entries);
     if (search.query_len != 0) search.execute(s.fs_current_directory);
-    refreshDesktopFiles();
+    if (!fat32.usbSelected()) refreshDesktopFiles();
+}
+
+fn resetMountedFilesystemView(mounted: bool) void {
+    s.fs_mounted = mounted;
+    s.fs_current_directory = if (mounted) fat32.rootCluster() else 2;
+    s.fs_current_path = @splat(0);
+    s.fs_current_path[0] = '/';
+    s.fs_current_path_len = 1;
+    s.fs_entry_count = if (mounted) fat32.listDirectory(s.fs_current_directory, &s.fs_entries) else 0;
+    s.scroll_offset = 0;
+    search.reset();
+    if (mounted and !fat32.usbSelected()) refreshDesktopFiles();
+}
+
+pub fn usbStorageRemoved() void {
+    const restored = fat32.mountPrimary();
+    resetMountedFilesystemView(restored);
+    notifications.show(if (restored) "USB removed; returned to system disk" else "USB removed; no disk is available");
+}
+
+fn selectFilesystemVolume(use_usb: bool) void {
+    if (use_usb) {
+        if (!usb.storageReady()) {
+            notifications.show("No USB storage device is connected");
+            return;
+        }
+        if (!fat32.mountUsb()) {
+            _ = fat32.mountPrimary();
+            notifications.show("USB drive has no supported filesystem");
+            return;
+        }
+    } else {
+        if (fat32.usbSelected()) _ = usb.flushStorage();
+        if (!fat32.mountPrimary()) {
+            notifications.show("System disk is unavailable");
+            return;
+        }
+    }
+    resetMountedFilesystemView(true);
+    notifications.show(if (use_usb) "USB drive opened" else "System disk opened");
 }
 
 fn refreshDesktopFiles() void {
@@ -644,6 +684,7 @@ fn activateTopMenuItem(menu: TopMenu, row: usize) void {
                 navigateToPath(desktop_path);
             },
             2 => navigateToPath("/"),
+            3 => selectFilesystemVolume(true),
             else => {},
         },
         .window => {
@@ -1527,8 +1568,15 @@ pub fn handleMousePress(x: u64, y: u64) void {
             if (x >= search_x) {
                 search.focused = true;
             } else if (x >= win.x + 18) {
-                const character_index: usize = @intCast((x - (win.x + 18)) / 6);
-                if (character_index < s.fs_current_path_len) navigateExplorerPath(explorerPathComponentAt(character_index));
+                if (usb.storageReady() and fat32.primaryDevice() != 2 and x < win.x + 54) {
+                    selectFilesystemVolume(!fat32.usbSelected());
+                } else {
+                    const path_start = win.x + 18 + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 36) else 0);
+                    if (x >= path_start) {
+                        const character_index: usize = @intCast((x - path_start) / 6);
+                        if (character_index < s.fs_current_path_len) navigateExplorerPath(explorerPathComponentAt(character_index));
+                    }
+                }
             }
             return;
         }
@@ -1665,8 +1713,14 @@ pub fn drawWindow(index: usize) void {
             if (s.fs_mounted) {
                 const search_w = @min(@as(u64, 200), win.w / 3);
                 const search_x = win.x + win.w -| 18 -| search_w;
+                if (usb.storageReady() and fat32.primaryDevice() != 2) {
+                    const volume_label = if (fat32.usbSelected()) "USB" else "Disk";
+                    canvas.fillRoundedRect(cx -| 4, win.y + 39, 32, 22, 4, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(232, 232, 232));
+                    font.drawText(cx + 2, win.y + 47, volume_label, 1, text);
+                }
+                const path_start = cx + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 36) else 0);
                 for (s.fs_current_path[0..s.fs_current_path_len], 0..) |ch, i| {
-                    const path_x = cx + @as(u64, @intCast(i)) * 6;
+                    const path_x = path_start + @as(u64, @intCast(i)) * 6;
                     if (path_x + 6 >= search_x -| 8) break;
                     const color = if (ch == '/') muted else accent;
                     font.drawText(path_x, win.y + 46, &.{ch}, 1, color);

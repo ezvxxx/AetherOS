@@ -6,22 +6,37 @@ const apfs = @import("apfs.zig");
 pub const Entry = fat32.Entry;
 pub const Kind = enum { none, apfs, ext2, fat32 };
 var active: Kind = .none;
+var active_device: u8 = 0xff;
+var primary_device: u8 = 0xff;
 pub fn mountedKind() Kind { return active; }
+pub fn mountedDevice() u8 { return active_device; }
+pub fn primaryDevice() u8 { return primary_device; }
+pub fn usbSelected() bool { return active_device == 2; }
 pub fn isMounted() bool { return active != .none; }
 pub fn mount() bool {
     active = .none;
-    for (0..3) |device| if (apfs.mountDevice(@intCast(device))) { active = .apfs; return true; };
-    if (ext2.mount()) { active = .ext2; return true; }
-    if (fat32.mount()) { active = .fat32; return true; }
+    active_device = 0xff;
+    primary_device = 0xff;
+    // Prefer APFS, then ext2, then FAT32, while recording which physical disk
+    // supplied the system volume so removable media can be switched safely.
+    for (0..3) |device| if (apfs.mountDevice(@intCast(device))) { active = .apfs; active_device = @intCast(device); primary_device = active_device; return true; };
+    for (0..3) |device| if (ext2.mountDevice(@intCast(device))) { active = .ext2; active_device = @intCast(device); primary_device = active_device; return true; };
+    for (0..3) |device| if (fat32.mountDevice(@intCast(device))) { active = .fat32; active_device = @intCast(device); primary_device = active_device; return true; };
     return false;
 }
 pub fn mountDevice(device: u8) bool {
     active = .none;
-    if (apfs.mountDevice(device)) { active = .apfs; return true; }
-    if (ext2.mountDevice(device)) { active = .ext2; return true; }
-    if (fat32.mountDevice(device)) { active = .fat32; return true; }
+    active_device = 0xff;
+    if (apfs.mountDevice(device)) { active = .apfs; active_device = device; return true; }
+    if (ext2.mountDevice(device)) { active = .ext2; active_device = device; return true; }
+    if (fat32.mountDevice(device)) { active = .fat32; active_device = device; return true; }
     return false;
 }
+pub fn mountPrimary() bool {
+    if (primary_device > 2) return mount();
+    return mountDevice(primary_device);
+}
+pub fn mountUsb() bool { return mountDevice(2); }
 pub fn rootCluster() u32 { return if (active == .apfs) apfs.rootCluster() else if (active == .ext2) ext2.rootCluster() else fat32.rootCluster(); }
 pub fn listRoot(out: []Entry) usize { return listDirectory(rootCluster(), out); }
 pub fn listDirectory(dir: u32, out: []Entry) usize { return if (active == .apfs) apfs.listDirectory(dir, out) else if (active == .ext2) ext2.listDirectory(dir, out) else if (active == .fat32) fat32.listDirectory(dir, out) else 0; }

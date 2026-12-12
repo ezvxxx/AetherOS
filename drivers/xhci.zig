@@ -194,6 +194,14 @@ fn resetPort(port: usize) bool {
 }
 
 fn enumerateStorage(port: usize) bool {
+    // Enumeration uses one static slot/context set. Release any partial slot
+    // when a plugged-in device is unsupported or fails configuration.
+    slot_id = 0;
+    var keep_slot = false;
+    defer if (!keep_slot and slot_id != 0) {
+        _ = runCommand(0, 0, (10 << 10) | (@as(u32, slot_id) << 24));
+        slot_id = 0;
+    };
     diagnostic = "xHCI: resetting USB port";
     if (!resetPort(port)) {
         diagnostic = "xHCI: port reset failed";
@@ -319,6 +327,7 @@ fn enumerateStorage(port: usize) bool {
         return false;
     }
     diagnostic = "USB Mass Storage BOT endpoints configured";
+    keep_slot = true;
     return true;
 }
 
@@ -492,6 +501,7 @@ pub fn init() bool {
                 storage_port = @intCast(port);
                 return true;
             }
+            releaseStorageSlot();
             diagnostic = "USB BOT device found; READ CAPACITY failed";
         }
     };
@@ -527,6 +537,16 @@ fn probeCapacity() bool {
     return true;
 }
 
+fn releaseStorageSlot() void {
+    if (slot_id != 0) _ = runCommand(0, 0, (10 << 10) | (@as(u32, slot_id) << 24));
+    slot_id = 0;
+    storage_ready = false;
+    storage_port = 0xff;
+    storage_blocks = 0;
+    mass_in_ep = 0;
+    mass_out_ep = 0;
+}
+
 pub fn hasStorage() bool {
     return storage_ready;
 }
@@ -535,6 +555,11 @@ pub fn diagnosticText() []const u8 {
 }
 pub fn capacityBlocks() u32 {
     return storage_blocks;
+}
+pub fn flushStorage() bool {
+    if (!storage_ready) return false;
+    const command = [_]u8{ 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    return botCommand(&command, false, &.{});
 }
 pub fn readSector(lba: u32, output: *[512]u8) bool {
     if (!storage_ready or lba >= storage_blocks) return false;
@@ -576,10 +601,7 @@ pub fn pollStorage() bool {
         if (!connected) {
             if ((attempted_ports & bit) != 0) attempted_ports &= ~bit;
             if (storage_ready and storage_port == port) {
-                _ = runCommand(0, 0, (10 << 10) | (@as(u32, slot_id) << 24));
-                storage_ready = false;
-                storage_port = 0xff;
-                storage_blocks = 0;
+                releaseStorageSlot();
                 changed = true;
             }
             continue;
@@ -591,6 +613,8 @@ pub fn pollStorage() bool {
             storage_port = @intCast(port);
             changed = true;
             break;
+        } else if (slot_id != 0) {
+            releaseStorageSlot();
         }
     }
     return changed;

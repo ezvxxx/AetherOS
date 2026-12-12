@@ -146,7 +146,16 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
         if (notifications.update()) redraw = true;
         const keyboard_changed = keyboard.pollKeyboard();
         const mouse_update = mouse.pollMouse();
-        if (usb.poll()) redraw = true;
+        if (usb.poll()) {
+            redraw = true;
+            // If the user was browsing removable media when it disappeared,
+            // restore the original system volume before refreshing the UI.
+            if (storage.usbSelected() and !usb.storageReady()) {
+                desktop.usbStorageRemoved();
+                state.fs_mounted = storage.isMounted();
+                keyboard.refreshFilesystemListing();
+            }
+        }
         e1000.poll(network.onEthernetFrame);
         network.poll();
         dns.poll();

@@ -1,5 +1,4 @@
-//! PCI USB controller inventory plus read-only xHCI connected-port detection.
-//! Device enumeration and class transfers are not yet implemented.
+//! PCI USB inventory and polled xHCI Mass Storage hot-plug support.
 const pci = @import("pci.zig");
 const s = @import("../system/state.zig");
 const notifications = @import("../system/notifications.zig");
@@ -98,16 +97,20 @@ pub fn controllerName(device: pci.Device) []const u8 {
 }
 pub fn description() []const u8 {
     if (count == 0) return "No PCI USB host controller found";
-    if (storage_found) return "xHCI USB Mass Storage ready";
-    if (storage_found) return "USB Mass Storage mounted at disk 2";
+    if (storage_found) return "USB storage connected; open Files and choose USB";
     if (s.usb_xhci_present) return xhci.diagnosticText();
     if (s.usb_ehci_present) return "EHCI found; device transfers unavailable";
     if (s.usb_uhci_ohci_present) return "UHCI/OHCI found; device transfers unavailable";
     return "USB host controller found";
 }
 
+pub fn hasXhci() bool { return s.usb_xhci_present; }
+
 pub fn storageReady() bool {
     return storage_found;
+}
+pub fn flushStorage() bool {
+    return xhci.flushStorage();
 }
 pub fn readSector(lba: u32, output: *[512]u8) bool {
     return xhci.readSector(lba, output);
