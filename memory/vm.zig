@@ -4,10 +4,53 @@ const entry_mask: u64 = 0x000ffffffffff000;
 const present_write: u64 = 0x003;
 var hhdm_offset: u64 = 0;
 var next_virtual: u64 = 0xffffc00000000000;
+var nx_enabled = false;
 
 pub fn init(offset: u64) bool {
     hhdm_offset = offset;
+    nx_enabled = supportsNx();
+    if (nx_enabled) {
+        var low: u32 = undefined;
+        var high: u32 = undefined;
+        asm volatile ("rdmsr"
+            : [low] "={eax}" (low),
+              [high] "={edx}" (high),
+            : [msr] "{ecx}" (@as(u32, 0xc0000080)),
+        );
+        low |= 1 << 11; // EFER.NXE enables the page-table execute-disable bit.
+        asm volatile ("wrmsr"
+            :
+            : [msr] "{ecx}" (@as(u32, 0xc0000080)),
+              [low] "{eax}" (low),
+              [high] "{edx}" (high),
+        );
+    }
     return true;
+}
+
+fn supportsNx() bool {
+    var max_leaf: u32 = undefined;
+    var ebx: u32 = undefined;
+    var ecx: u32 = undefined;
+    var edx: u32 = undefined;
+    asm volatile ("cpuid"
+        : [_] "={eax}" (max_leaf),
+          [_] "={ebx}" (ebx),
+          [_] "={ecx}" (ecx),
+          [_] "={edx}" (edx),
+        : [_] "{eax}" (@as(u32, 0x80000000)),
+          [_] "{ecx}" (@as(u32, 0)),
+    );
+    if (max_leaf < 0x80000001) return false;
+    asm volatile ("cpuid"
+        : [_] "={eax}" (max_leaf),
+          [_] "={ebx}" (ebx),
+          [_] "={ecx}" (ecx),
+          [_] "={edx}" (edx),
+        : [_] "{eax}" (@as(u32, 0x80000001)),
+          [_] "{ecx}" (@as(u32, 0)),
+    );
+    return (edx & (1 << 20)) != 0;
 }
 
 fn tableAt(physical: u64) [*]u64 {
@@ -107,12 +150,21 @@ pub fn createAddressSpace() ?u64 {
 
 /// Map user pages in the currently reserved 512 GiB PML4 slot.
 pub fn mapUserPage(root_physical: u64, virtual: u64, physical: u64) bool {
+    return mapUserPagePermissions(root_physical, virtual, physical, true, true);
+}
+
+/// Map a user leaf with ELF-like write and execute permissions. NX is applied
+/// when the CPU advertises it; unsupported CPUs retain the basic ring-3 guard.
+pub fn mapUserPagePermissions(root_physical: u64, virtual: u64, physical: u64, writable: bool, executable: bool) bool {
     const user_base: u64 = 0x0000008000000000;
     const user_end: u64 = 0x0000010000000000;
     if (virtual < user_base or virtual >= user_end or
         (virtual & (pmm.page_size - 1)) != 0 or (physical & (pmm.page_size - 1)) != 0)
         return false;
-    return mapPageInRoot(root_physical, virtual, physical, true, present_write);
+    var flags: u64 = 1 | 4; // Present and user accessible.
+    if (writable) flags |= 2;
+    if (nx_enabled and !executable) flags |= @as(u64, 1) << 63;
+    return mapPageInRoot(root_physical, virtual, physical, true, flags);
 }
 
 /// Destroy an address space created by createAddressSpace with its private

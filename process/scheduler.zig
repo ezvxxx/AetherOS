@@ -7,11 +7,16 @@ const system = @import("../system/state.zig");
 
 const page_size: u64 = pmm.page_size;
 const user_code: u64 = 0x0000008000000000;
-const user_stack: u64 = user_code + 0x2000;
+const user_limit: u64 = 0x0000010000000000;
+const user_stack: u64 = user_limit - page_size;
 const user_stack_top: u64 = user_stack + page_size;
 const kernel_stack_size = 8192;
 const process_capacity = 4;
 const batch_capacity = 2;
+const max_elf_pages = 256;
+const max_elf_segments = 16;
+
+const UserRegion = struct { start: u64, end: u64, readable: bool };
 
 const ProcessState = enum { free, ready, running, exited };
 
@@ -38,6 +43,8 @@ const SyscallFrame = extern struct {
     ss: u64,
 };
 
+const MappedPage = struct { virtual: u64, physical: u64 };
+
 const Process = struct {
     pid: u32 = 0,
     state: ProcessState = .free,
@@ -46,6 +53,8 @@ const Process = struct {
     stack_page: u64 = 0,
     code_mapped: bool = false,
     stack_mapped: bool = false,
+    regions: [max_elf_segments + 1]UserRegion = undefined,
+    region_count: usize = 0,
     kernel_stack: [kernel_stack_size]u8 align(16) = @splat(0),
     frame: ?*SyscallFrame = null,
     name: [16]u8 = @splat(0),
@@ -120,6 +129,171 @@ fn cleanupProcess(process: *Process) void {
     process.code_mapped = false;
     process.stack_mapped = false;
     process.frame = null;
+    process.region_count = 0;
+}
+
+fn discardProcess(process: *Process) void {
+    cleanupProcess(process);
+    process.state = .free;
+    process.pid = 0;
+}
+
+fn readLe16(bytes: []const u8, offset: usize) u16 {
+    return @as(u16, bytes[offset]) | (@as(u16, bytes[offset + 1]) << 8);
+}
+
+fn readLe32(bytes: []const u8, offset: usize) u32 {
+    return @as(u32, bytes[offset]) | (@as(u32, bytes[offset + 1]) << 8) |
+        (@as(u32, bytes[offset + 2]) << 16) | (@as(u32, bytes[offset + 3]) << 24);
+}
+
+fn readLe64(bytes: []const u8, offset: usize) u64 {
+    return @as(u64, readLe32(bytes, offset)) | (@as(u64, readLe32(bytes, offset + 4)) << 32);
+}
+
+fn findMappedPage(pages: []const MappedPage, virtual: u64) ?u64 {
+    for (pages) |page| if (page.virtual == virtual) return page.physical;
+    return null;
+}
+
+fn initializeUserFrame(process: *Process, entry: u64, stack_pointer: u64) void {
+    const frame_address = stackTop(process) - @sizeOf(SyscallFrame);
+    const frame: *SyscallFrame = @ptrFromInt(frame_address);
+    frame.* = .{
+        .r15 = 0, .r14 = 0, .r13 = 0, .r12 = 0, .r11 = 0, .r10 = 0, .r9 = 0, .r8 = 0,
+        .rbp = 0, .rdi = 0, .rsi = 0, .rdx = 0, .rcx = 0, .rbx = 0, .rax = 0,
+        .rip = entry, .cs = gdt.user_code_selector, .rflags = 0x202,
+        .rsp = stack_pointer, .ss = gdt.user_data_selector,
+    };
+    process.frame = frame;
+}
+
+/// Load a bounded, statically linked ELF64 x86-64 executable into its own
+/// address space. Dynamic linking, relocations and interpreters are unsupported.
+fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const u8) bool {
+    process.* = .{};
+    process.pid = pid;
+    process.state = .ready;
+    setName(process, name);
+    if (image.len < 64 or !@import("std").mem.eql(u8, image[0..4], "\x7fELF") or
+        image[4] != 2 or image[5] != 1 or image[6] != 1 or
+        readLe16(image, 16) != 2 or readLe16(image, 18) != 62 or readLe32(image, 20) != 1 or
+        readLe16(image, 52) != 64 or readLe16(image, 54) != 56)
+        return false;
+
+    const entry = readLe64(image, 24);
+    const ph_offset = readLe64(image, 32);
+    const ph_count: usize = readLe16(image, 56);
+    if (ph_count == 0 or ph_count > max_elf_segments) return false;
+    const table_length: u64 = @as(u64, @intCast(ph_count)) * 56;
+    const image_length: u64 = @intCast(image.len);
+    if (ph_offset > image_length or table_length > image_length - ph_offset) return false;
+    const table_start: usize = @intCast(ph_offset);
+
+    process.root = vm.createAddressSpace() orelse return false;
+    var mapped_pages: [max_elf_pages]MappedPage = undefined;
+    var mapped_count: usize = 0;
+    var saw_load_segment = false;
+    var entry_is_executable = false;
+    const user_image_limit = user_stack - 16 * page_size;
+
+    for (0..ph_count) |index| {
+        const ph = table_start + index * 56;
+        const kind = readLe32(image, ph);
+        if (kind == 2 or kind == 3 or kind == 7) { // No PT_DYNAMIC, PT_INTERP, or PT_TLS.
+            cleanupProcess(process);
+            return false;
+        }
+        if (kind != 1) continue; // PT_LOAD only.
+        const flags = readLe32(image, ph + 4);
+        const file_offset = readLe64(image, ph + 8);
+        const virtual = readLe64(image, ph + 16);
+        const file_size = readLe64(image, ph + 32);
+        const memory_size = readLe64(image, ph + 40);
+        if (memory_size == 0) continue;
+        if ((flags & 4) == 0 or file_size > memory_size or file_offset > image_length or file_size > image_length - file_offset) {
+            cleanupProcess(process);
+            return false;
+        }
+        if (virtual < user_code or virtual >= user_image_limit or memory_size > user_image_limit - virtual) {
+            cleanupProcess(process);
+            return false;
+        }
+        const segment_end = virtual + memory_size;
+        const page_start = virtual & ~(page_size - 1);
+        const page_end = (segment_end + (page_size - 1)) & ~(page_size - 1);
+        if (page_end < segment_end) {
+            cleanupProcess(process);
+            return false;
+        }
+        const writable = (flags & 2) != 0;
+        const executable = (flags & 1) != 0;
+        if (process.region_count >= max_elf_segments) {
+            cleanupProcess(process);
+            return false;
+        }
+        process.regions[process.region_count] = .{ .start = virtual, .end = segment_end, .readable = true };
+        process.region_count += 1;
+
+        var page_virtual = page_start;
+        while (page_virtual < page_end) : (page_virtual += page_size) {
+            if (mapped_count >= max_elf_pages - 1 or findMappedPage(mapped_pages[0..mapped_count], page_virtual) != null) {
+                cleanupProcess(process);
+                return false;
+            }
+            const physical = pmm.allocatePage() orelse {
+                cleanupProcess(process);
+                return false;
+            };
+            const page: [*]u8 = @ptrFromInt(vm.physicalToVirtual(physical));
+            @memset(page[0..@intCast(page_size)], 0);
+            if (!vm.mapUserPagePermissions(process.root, page_virtual, physical, writable, executable)) {
+                pmm.freePage(physical);
+                cleanupProcess(process);
+                return false;
+            }
+            mapped_pages[mapped_count] = .{ .virtual = page_virtual, .physical = physical };
+            mapped_count += 1;
+        }
+
+        var copied: u64 = 0;
+        while (copied < file_size) {
+            const destination_virtual = virtual + copied;
+            const destination_page = destination_virtual & ~(page_size - 1);
+            const page_offset: usize = @intCast(destination_virtual - destination_page);
+            const amount: usize = @intCast(@min(page_size - @as(u64, @intCast(page_offset)), file_size - copied));
+            const physical = findMappedPage(mapped_pages[0..mapped_count], destination_page) orelse {
+                cleanupProcess(process);
+                return false;
+            };
+            const destination: [*]u8 = @ptrFromInt(vm.physicalToVirtual(physical));
+            const source_offset: usize = @intCast(file_offset + copied);
+            @memcpy(destination[page_offset..][0..amount], image[source_offset..][0..amount]);
+            copied += amount;
+        }
+        saw_load_segment = true;
+        if (executable and entry >= virtual and entry < segment_end) entry_is_executable = true;
+    }
+
+    if (!saw_load_segment or !entry_is_executable) {
+        cleanupProcess(process);
+        return false;
+    }
+    const stack_physical = pmm.allocatePage() orelse {
+        cleanupProcess(process);
+        return false;
+    };
+    const stack: [*]u8 = @ptrFromInt(vm.physicalToVirtual(stack_physical));
+    @memset(stack[0..@intCast(page_size)], 0);
+    if (!vm.mapUserPagePermissions(process.root, user_stack, stack_physical, true, false)) {
+        pmm.freePage(stack_physical);
+        cleanupProcess(process);
+        return false;
+    }
+    process.regions[process.region_count] = .{ .start = user_stack, .end = user_stack_top, .readable = true };
+    process.region_count += 1;
+    initializeUserFrame(process, entry, user_stack_top - 16);
+    return true;
 }
 
 fn makeProcess(process: *Process, pid: u32, name: []const u8, message: []const u8) bool {
@@ -138,16 +312,19 @@ fn makeProcess(process: *Process, pid: u32, name: []const u8, message: []const u
         return false;
     };
 
-    if (!vm.mapUserPage(process.root, user_code, process.code_page)) {
+    if (!vm.mapUserPagePermissions(process.root, user_code, process.code_page, false, true)) {
         cleanupProcess(process);
         return false;
     }
     process.code_mapped = true;
-    if (!vm.mapUserPage(process.root, user_stack, process.stack_page)) {
+    if (!vm.mapUserPagePermissions(process.root, user_stack, process.stack_page, true, false)) {
         cleanupProcess(process);
         return false;
     }
     process.stack_mapped = true;
+    process.regions[0] = .{ .start = user_code, .end = user_code + page_size, .readable = true };
+    process.regions[1] = .{ .start = user_stack, .end = user_stack_top, .readable = true };
+    process.region_count = 2;
 
     const code: [*]u8 = @ptrFromInt(vm.physicalToVirtual(process.code_page));
     const stack: [*]u8 = @ptrFromInt(vm.physicalToVirtual(process.stack_page));
@@ -205,10 +382,9 @@ fn appendOutput(bytes: []const u8) usize {
 }
 
 fn validUserRead(pointer: u64, length: u64) bool {
-    if (length > page_size) return false;
-    const regions = [_]u64{ user_code, user_stack };
-    for (regions) |base| {
-        if (pointer >= base and pointer <= base + page_size and length <= base + page_size - pointer) return true;
+    if (length > page_size or pointer > user_limit or length > user_limit - pointer) return false;
+    for (processes[current_slot].regions[0..processes[current_slot].region_count]) |region| {
+        if (region.readable and pointer >= region.start and pointer <= region.end and length <= region.end - pointer) return true;
     }
     return false;
 }
@@ -334,7 +510,8 @@ pub fn runDemo() ?[]const u8 {
         const pid = next_pid;
         next_pid +%= 1;
         if (!makeProcess(&processes[slot], pid, names[index], messages[index])) {
-            for (batch[0..batch_count]) |created| cleanupProcess(&processes[created]);
+            discardProcess(&processes[slot]);
+            for (batch[0..batch_count]) |created| discardProcess(&processes[created]);
             batch_count = 0;
             return null;
         }
@@ -342,7 +519,7 @@ pub fn runDemo() ?[]const u8 {
         batch_count += 1;
     }
     if (batch_count != batch_capacity) {
-        for (batch[0..batch_count]) |created| cleanupProcess(&processes[created]);
+        for (batch[0..batch_count]) |created| discardProcess(&processes[created]);
         batch_count = 0;
         return null;
     }
@@ -359,6 +536,40 @@ pub fn runDemo() ?[]const u8 {
     for (batch[0..batch_count]) |slot| cleanupProcess(&processes[slot]);
     batch_count = 0;
     if (output_len == 0) return "User processes exited without output";
+    return output[0..output_len];
+}
+
+/// Load and run one static ELF64 program synchronously in ring 3.
+/// Programs may use the write/yield/exit/get_pid/uptime_ticks int 0x80 ABI.
+pub fn runElf(name: []const u8, image: []const u8) []const u8 {
+    if (!gdt.isReady() or batch_count != 0) return "ELF runner is busy or unavailable";
+    output_len = 0;
+    kernel_root = vm.currentRoot();
+    const slot = freeSlot() orelse return "No process slot is available";
+    const pid = next_pid;
+    next_pid +%= 1;
+    if (!loadElfProcess(&processes[slot], pid, name, image)) {
+        discardProcess(&processes[slot]);
+        return "Could not load ELF: expected static x86-64 ELF64";
+    }
+
+    batch[0] = slot;
+    batch_count = 1;
+    current_slot = slot;
+    processes[slot].state = .running;
+    const frame = processes[slot].frame orelse {
+        cleanupProcess(&processes[slot]);
+        batch_count = 0;
+        return "ELF process has no entry frame";
+    };
+    vm.switchAddressSpace(processes[slot].root);
+    gdt.setKernelStack(stackTop(&processes[slot]));
+    aether_enter_user(frame.rip, frame.rsp);
+
+    vm.switchAddressSpace(kernel_root);
+    cleanupProcess(&processes[slot]);
+    batch_count = 0;
+    if (output_len == 0) return "ELF process exited (no output)";
     return output[0..output_len];
 }
 

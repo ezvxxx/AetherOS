@@ -52,6 +52,8 @@ qemu-system-x86_64.exe -machine pc -cpu max -m 1024M `
   -drive if=pflash,format=raw,unit=1,file=build/uefi-vars.fd `
   -device VGA,edid=on,xres=1920,yres=1080 `
   -device qemu-xhci,id=xhci `
+  -drive if=none,id=usbdata,file=build/aetheros-usb-data.img,format=raw `
+  -device usb-storage,bus=xhci.0,drive=usbdata `
   -drive file=build/aether-disk-ext2.img,format=raw,if=ide,index=0 `
   -drive file=build/aether-disk.img,format=raw,if=ide,index=1 `
   -cdrom build/aetheros.iso -boot order=d
@@ -74,6 +76,23 @@ std.os.info(36, 72, blue);
 ```
 
 Build it in Studio to create an `.ath` app.
+
+## Run a user-mode ELF
+
+Build the small freestanding example:
+
+```powershell
+.\examples\build-user.ps1
+```
+
+Copy `build\hello.elf` to a FAT32 USB drive, connect it, then in AetherOS Terminal run:
+
+```text
+mount usb
+run hello.elf
+```
+
+The first ELF loader accepts static x86-64 `ET_EXEC` files up to 1 MiB, with loadable segments linked at `0x8000000000`. Programs run in ring 3 with separate address spaces and RX/RW page permissions. The initial `int 0x80` ABI provides `write`, `yield`, `exit`, `get_pid`, and `uptime_ticks`. Dynamic linking, libc, arguments, GUI calls, and preemptive multitasking are not implemented yet; programs must exit or yield cooperatively.
 
 ## Project status
 

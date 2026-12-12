@@ -6,6 +6,7 @@ const editor = @import("../shell/editor.zig");
 const browser = @import("../ui/browser.zig");
 const acpi = @import("acpi.zig");
 const process = @import("../process/scheduler.zig");
+const vm = @import("../memory/vm.zig");
 const accounts = @import("../system/accounts.zig");
 const notifications = @import("../system/notifications.zig");
 const audio = @import("audio.zig");
@@ -267,7 +268,7 @@ pub fn runTerminalCommand() void {
     if (startsWith(command, "edit ")) {
         if (editor.open(command[5..])) desktop.launchApp(.editor) else s.terminal_reply = "Cannot open that file name";
     } else if (bytesEqual(command, "help")) {
-        s.terminal_reply = "help ls cd DIR pwd mkdir DIR cat NAME touch NAME write NAME TEXT rm NAME edit NAME run demo ps irq devices acpi usb mount usb mount ide audio beep play FILE.WAV volume 0-100 game users whoami useradd NAME su NAME shutdown reboot sleep hibernate panic clear about";
+        s.terminal_reply = "help ls cd DIR pwd mkdir DIR cat NAME touch NAME write NAME TEXT rm NAME edit NAME run FILE.ELF run demo ps irq devices acpi usb mount usb mount ide audio beep play FILE.WAV volume 0-100 game users whoami useradd NAME su NAME shutdown reboot sleep hibernate panic clear about";
     } else if (bytesEqual(command, "panic")) {
         @panic("Kernel panic requested by terminal command");
     } else if (bytesEqual(command, "mount usb")) {
@@ -307,11 +308,13 @@ pub fn runTerminalCommand() void {
     } else if (startsWith(command, "run ")) {
         const name = command[4..];
         if (!s.fs_mounted) {
-            s.terminal_reply = "Mount a disk before running .ath apps";
+            s.terminal_reply = "Mount a disk before running an app";
+        } else if (std.mem.endsWith(u8, name, ".elf") or std.mem.endsWith(u8, name, ".ELF")) {
+            s.terminal_reply = runElfFile(name);
         } else if (desktop.launchAetherAppFile(name, s.fs_current_directory)) {
             s.terminal_reply = "Started Aether app";
         } else {
-            s.terminal_reply = "Usage: run app.ath";
+            s.terminal_reply = "Usage: run app.ath or program.elf";
         }
     } else if (bytesEqual(command, "ps")) {
         s.terminal_reply = process.list();
@@ -396,6 +399,22 @@ pub fn nextSpace(value: []const u8, start: usize) ?usize {
 
 pub fn refreshFilesystemListing() void {
     s.fs_entry_count = if (s.fs_mounted) fat32.listDirectory(s.fs_current_directory, &s.fs_entries) else 0;
+}
+
+fn runElfFile(name: []const u8) []const u8 {
+    refreshFilesystemListing();
+    for (s.fs_entries[0..s.fs_entry_count]) |entry| {
+        if (!std.mem.eql(u8, entry.name[0..entry.name_len], name) or (entry.attributes & 0x10) != 0) continue;
+        if (entry.size < 64 or entry.size > 1024 * 1024) return "ELF file size must be between 64 bytes and 1 MiB";
+        const size: usize = @intCast(entry.size);
+        const pages = (size + 4095) / 4096;
+        const buffer = vm.allocatePages(pages) orelse return "Not enough memory to load ELF file";
+        defer for (0..pages) |page| vm.freePage(@intFromPtr(buffer) + @as(u64, @intCast(page)) * 4096);
+        const read_size = fat32.readFileAt(s.fs_current_directory, name, buffer[0..size]) orelse return "Could not read ELF file";
+        if (read_size != size) return "ELF file read was incomplete";
+        return process.runElf(name, buffer[0..size]);
+    }
+    return "ELF file not found in the current directory";
 }
 
 pub fn runFilesystemCommand(command: []const u8) bool {
