@@ -23,7 +23,7 @@ const brand = @import("../graphics/brand.zig");
 
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
-const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool };
+const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager };
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
@@ -34,9 +34,11 @@ const file_menu_items = [_][]const u8{ "New Window", "New Folder", "Close Window
 const edit_menu_items = [_][]const u8{ "Cut", "Copy", "Paste" };
 const view_menu_items = [_][]const u8{ "Refresh", "Light Theme", "Dark Theme", "Show Desktop" };
 const go_menu_items = [_][]const u8{ "Home", "Desktop", "Computer", "USB Drive" };
-const window_menu_items = [_][]const u8{ "Files", "Settings", "Terminal", "Text Editor", "System Info", "Browser", "Image Viewer", "Aether Dodge", "Users", "AetherLang Studio", "Aether App", "Media Player", "Zip Tool", "Minimize", "Maximize", "Close" };
+const window_menu_items = [_][]const u8{ "Files", "Settings", "Terminal", "Text Editor", "System Info", "Browser", "Image Viewer", "Aether Dodge", "Users", "AetherLang Studio", "Aether App", "Media Player", "Zip Tool", "Task Manager", "Minimize", "Maximize", "Close" };
 const help_menu_items = [_][]const u8{"About AetherOS"};
-const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool };
+const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool, .task_manager };
+const app_task_first_slot = 14;
+var task_manager_selection: ?usize = null;
 var shortcuts: [shortcut_capacity]Shortcut = undefined;
 var shortcut_count: usize = 0;
 var desktop_files: [32]fat32.Entry = undefined;
@@ -974,6 +976,7 @@ pub fn appSlot(app: s.App) usize {
         .aether_runtime => 10,
         .media_player => 11,
         .zip_tool => 12,
+        .task_manager => 13,
         .none => 0,
     };
 }
@@ -993,6 +996,7 @@ pub fn appTitle(app: s.App) []const u8 {
         .aether_runtime => "Aether App",
         .media_player => "Media Player",
         .zip_tool => "Zip Tool",
+        .task_manager => "Task Manager",
         .none => "AetherOS",
     };
 }
@@ -1054,8 +1058,47 @@ pub fn launchAetherAppFile(name: []const u8, directory: u32) bool {
         notifications.show(aetherlang.status[0..aetherlang.status_len]);
         return true;
     }
-    launchApp(.aether_runtime);
+    const pid = aetherlang.startTask(name, aetherlang.artifact[0..length]) orelse {
+        notifications.show("Could not start .ath app: task limit reached");
+        return true;
+    };
+    if (!openAetherTaskWindow(pid)) {
+        _ = aetherlang.terminateTask(pid);
+        notifications.show("Could not open .ath app window");
+    }
     return true;
+}
+
+fn openAetherTaskWindow(pid: u32) bool {
+    for (app_task_first_slot..s.windows.len) |index| {
+        const win = &s.windows[index];
+        if (win.open and win.task_id == pid) {
+            win.minimized = false;
+            s.active_window = @intCast(index);
+            s.start_menu_open = false;
+            return true;
+        }
+    }
+    for (app_task_first_slot..s.windows.len) |index| {
+        if (s.windows[index].open) continue;
+        const window_w = @min(@as(u64, 640), s.fb.width -| 24);
+        const stage_h = s.fb.height -| 54;
+        const window_h = @min(@as(u64, 440), s.fb.height -| 84);
+        const offset = @as(u64, @intCast(index % 3));
+        s.windows[index] = .{
+            .app = .aether_runtime,
+            .task_id = pid,
+            .x = @max(8, @min((s.fb.width -| window_w) / 2 + offset * 18, s.fb.width -| window_w -| 8)),
+            .y = @max(8, @min((stage_h -| window_h) / 2 + offset * 14, stage_h -| window_h -| 8)),
+            .w = window_w,
+            .h = window_h,
+            .open = true,
+        };
+        s.active_window = @intCast(index);
+        s.start_menu_open = false;
+        return true;
+    }
+    return false;
 }
 
 pub fn toggleMaximize(index: usize) void {
@@ -1078,9 +1121,17 @@ pub fn toggleMaximize(index: usize) void {
 
 pub fn closeActiveWindow() void {
     if (s.active_window < 0) return;
-    s.windows[@intCast(s.active_window)].open = false;
-    s.windows[@intCast(s.active_window)].minimized = false;
+    closeWindow(@intCast(s.active_window));
     s.active_window = -1;
+}
+
+fn closeWindow(index: usize) void {
+    if (index >= s.windows.len) return;
+    const task_id = s.windows[index].task_id;
+    if (task_id != 0) _ = aetherlang.terminateTask(task_id);
+    s.windows[index].open = false;
+    s.windows[index].minimized = false;
+    s.windows[index].task_id = 0;
 }
 
 pub fn minimizeActiveWindow() void {
@@ -1473,6 +1524,38 @@ pub fn handleMousePress(x: u64, y: u64) void {
             s.dark_theme = x >= win.x + win.w / 2;
             return;
         }
+        if (win.app == .task_manager and y >= win.y + 38) {
+            if (y < win.y + 72) {
+                if (x >= win.x + 18 and x < win.x + 126) {
+                    if (task_manager_selection) |selected| {
+                        if (selected < s.windows.len and s.windows[selected].open) {
+                            s.windows[selected].minimized = false;
+                            s.active_window = @intCast(selected);
+                        }
+                    }
+                } else if (x >= win.x + 136 and x < win.x + 244) {
+                    if (task_manager_selection) |selected| {
+                        if (selected < s.windows.len and s.windows[selected].open and selected != index) closeWindow(selected);
+                        task_manager_selection = null;
+                    }
+                }
+                return;
+            }
+            if (y >= win.y + 88) {
+                const row: usize = @intCast((y - (win.y + 88)) / 22);
+                var visible: usize = 0;
+                for (s.windows, 0..) |candidate, candidate_index| {
+                    if (!candidate.open or candidate_index == index) continue;
+                    if (visible == row) {
+                        task_manager_selection = candidate_index;
+                        return;
+                    }
+                    visible += 1;
+                }
+                task_manager_selection = null;
+            }
+            return;
+        }
         if (win.app == .aether_studio and y >= win.y + 32 and y < win.y + 62) {
             if (x < win.x + 110) {
                 if (editor.save()) aetherlang.status_len = 0 else {
@@ -1612,7 +1695,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
         if (y < win.y + 30) {
             const title_x = x - win.x;
             if (title_x >= 8 and title_x < 28) {
-                win.open = false;
+                closeWindow(index);
                 s.active_window = -1;
             } else if (title_x >= 28 and title_x < 46) {
                 win.minimized = true;
@@ -1702,6 +1785,10 @@ pub fn drawWindow(index: usize) void {
         const name_len = @min(name.len, max_name);
         font.drawText(win.x + 162, win.y + 11, name[0..name_len], 1, text);
         font.drawText(win.x + 162 + @as(u64, @intCast(name_len)) * 6, win.y + 11, ")", 1, text);
+    } else if (win.app == .aether_runtime and win.task_id != 0) {
+        font.drawText(win.x + 72, win.y + 11, "Aether App", 1, text);
+        font.drawText(win.x + 138, win.y + 11, "PID", 1, muted);
+        font.drawTextNumber(win.x + 156, win.y + 11, win.task_id, "", 0, muted);
     } else {
         font.drawText(win.x + 72, win.y + 11, appTitle(win.app), 1, text);
     }
@@ -2040,9 +2127,15 @@ pub fn drawWindow(index: usize) void {
         },
         .aether_runtime => {
             canvas.fillRect(win.x + 8, win.y + 34, win.w -| 16, win.h -| 42, if (s.dark_theme) canvas.color(15, 15, 15) else canvas.color(236, 236, 236));
-            aetherlang.drawPreview(win.x + 12, win.y + 38, win.w -| 24, win.h -| 50);
-            if (!aetherlang.preview_enabled) font.drawText(cx, cy, "Invalid or unsupported .ath app", 1, canvas.color(220, 70, 70));
+            const rendered = if (win.task_id != 0)
+                aetherlang.drawTask(win.task_id, win.x + 12, win.y + 38, win.w -| 24, win.h -| 50)
+            else blk: {
+                aetherlang.drawPreview(win.x + 12, win.y + 38, win.w -| 24, win.h -| 50);
+                break :blk aetherlang.preview_enabled;
+            };
+            if (!rendered) font.drawText(cx, cy, "This .ath task has ended", 1, canvas.color(220, 70, 70));
         },
+        .task_manager => drawTaskManager(index, win, cx, cy, text, muted, accent),
         .none => {},
     }
     if (!win.maximized and s.active_window == @as(i8, @intCast(index))) {
@@ -2055,6 +2148,44 @@ pub fn drawWindow(index: usize) void {
             }
         }
     }
+}
+
+fn drawTaskManager(manager_index: usize, win: s.Window, cx: u64, cy: u64, text: u32, muted: u32, accent: u32) void {
+    const button_y = win.y + 40;
+    canvas.fillRoundedRect(win.x + 18, button_y, 108, 26, 5, if (s.dark_theme) canvas.color(54, 54, 56) else canvas.color(228, 228, 228));
+    font.drawTextCentered(win.x + 18, button_y, 108, 26, "Switch To", 1, text);
+    canvas.fillRoundedRect(win.x + 136, button_y, 108, 26, 5, if (s.dark_theme) canvas.color(74, 42, 44) else canvas.color(250, 225, 225));
+    font.drawTextCentered(win.x + 136, button_y, 108, 26, "End Task", 1, if (s.dark_theme) canvas.color(255, 150, 150) else canvas.color(160, 40, 40));
+    font.drawText(cx, cy + 14, "Application", 1, muted);
+    font.drawText(cx + 278, cy + 14, "PID", 1, muted);
+    font.drawText(cx + 350, cy + 14, "State", 1, muted);
+    var row: usize = 0;
+    for (s.windows, 0..) |candidate, candidate_index| {
+        if (!candidate.open or candidate_index == manager_index) continue;
+        const row_y = win.y + 88 + @as(u64, @intCast(row)) * 22;
+        if (row_y + 18 > win.y + win.h -| 14) break;
+        const selected = task_manager_selection != null and task_manager_selection.? == candidate_index;
+        if (selected) canvas.fillRoundedRect(cx -| 5, row_y -| 3, win.w -| 36, 20, 3, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(230, 230, 230));
+        if (candidate.task_id != 0) {
+            if (taskName(candidate.task_id)) |name| font.drawText(cx, row_y, name, 1, if (selected) accent else text) else font.drawText(cx, row_y, "Aether App", 1, text);
+            font.drawTextNumber(cx + 278, row_y, candidate.task_id, "", 0, muted);
+        } else {
+            font.drawText(cx, row_y, appTitle(candidate.app), 1, if (selected) accent else text);
+            font.drawText(cx + 278, row_y, "--", 1, muted);
+        }
+        font.drawText(cx + 350, row_y, if (candidate.minimized) "Minimized" else "Running", 1, muted);
+        row += 1;
+    }
+    if (row == 0) font.drawText(cx, cy + 42, "No other open apps", 1, muted);
+    font.drawText(cx, win.y + win.h -| 22, "End Task closes the selected app window.", 1, muted);
+}
+
+fn taskName(pid: u32) ?[]const u8 {
+    for (0..aetherlang.task_capacity) |task_index| {
+        const info = aetherlang.taskInfo(task_index) orelse continue;
+        if (info.pid == pid) return info.name[0..info.name_len];
+    }
+    return null;
 }
 
 pub fn drawActiveWindow() ?usize {
@@ -2297,6 +2428,7 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
         .aether_runtime => canvas.color(224, 149, 54),
         .media_player => canvas.color(205, 77, 119),
         .zip_tool => canvas.color(182, 137, 57),
+        .task_manager => canvas.color(73, 116, 156),
         .none => canvas.color(90, 100, 112),
     };
     const light = canvas.color(248, 250, 255);
@@ -2395,6 +2527,12 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
             canvas.fillRect(x + 12 * unit, y + 9 * unit, 3 * unit, 3 * unit, base);
             canvas.fillRect(x + 12 * unit, y + 13 * unit, 3 * unit, 3 * unit, base);
             canvas.fillRect(x + 10 * unit, y + 18 * unit, 7 * unit, 2 * unit, canvas.color(255, 205, 85));
+        },
+        .task_manager => {
+            canvas.fillRoundedRect(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, 3 * unit, light);
+            canvas.fillRect(x + 7 * unit, y + 8 * unit, 12 * unit, 2 * unit, base);
+            canvas.fillRect(x + 7 * unit, y + 12 * unit, 8 * unit, 2 * unit, base);
+            canvas.fillRect(x + 7 * unit, y + 16 * unit, 10 * unit, 2 * unit, base);
         },
         .none => font.drawTextCentered(x, y, size, size, "A", 1, foreground),
     }

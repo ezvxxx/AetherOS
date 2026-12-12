@@ -12,6 +12,19 @@ pub var artifact_len: usize = 0;
 pub var status: [96]u8 = @splat(0);
 pub var status_len: usize = 0;
 pub var preview_enabled = false;
+pub const task_capacity = 8;
+pub const TaskInfo = struct { pid: u32, name: [32]u8, name_len: u8 };
+const AppTask = struct {
+    active: bool = false,
+    pid: u32 = 0,
+    name: [32]u8 = @splat(0),
+    name_len: u8 = 0,
+    artifact: [max_artifact]u8 = @splat(0),
+    artifact_len: usize = 0,
+};
+var app_tasks: [task_capacity]AppTask = @splat(.{});
+var next_task_pid: u32 = 1000;
+var active_task_pid: ?u32 = null;
 var file_cache: [1024]u8 = @splat(0);
 var file_cache_name: [64]u8 = @splat(0);
 var file_cache_name_len: usize = 0;
@@ -423,6 +436,7 @@ fn emitLine(raw_line: []const u8) bool {
 
 /// Compile AetherLang source to a compact, versioned .ath bytecode app.
 pub fn compile(source: []const u8) bool {
+    active_task_pid = null;
     resetFileCache();
     resetDeclarations();
     artifact = @splat(0);
@@ -481,10 +495,65 @@ pub fn activateArtifact(length: usize) bool {
         return false;
     }
     resetFileCache();
+    active_task_pid = null;
     artifact_len = length;
     preview_enabled = true;
     setStatus("");
     return true;
+}
+
+/// Create an independent managed AetherLang app task with its own bytecode image.
+pub fn startTask(name: []const u8, image: []const u8) ?u32 {
+    if (image.len < 5 or image.len > max_artifact or !std.mem.eql(u8, image[0..3], "ATH") or image[3] != 1 or image[4] == 0) return null;
+    const slot = for (app_tasks, 0..) |task, index| {
+        if (!task.active) break index;
+    } else return null;
+    const pid = next_task_pid;
+    next_task_pid +%= 1;
+    if (next_task_pid < 1000) next_task_pid = 1000;
+    var task = AppTask{ .active = true, .pid = pid, .artifact_len = image.len };
+    task.name_len = @intCast(@min(name.len, task.name.len));
+    @memcpy(task.name[0..task.name_len], name[0..task.name_len]);
+    @memcpy(task.artifact[0..image.len], image);
+    app_tasks[slot] = task;
+    return pid;
+}
+
+pub fn taskInfo(index: usize) ?TaskInfo {
+    if (index >= app_tasks.len or !app_tasks[index].active) return null;
+    const task = app_tasks[index];
+    return .{ .pid = task.pid, .name = task.name, .name_len = task.name_len };
+}
+
+pub fn taskCount() usize {
+    var count: usize = 0;
+    for (app_tasks) |task| if (task.active) { count += 1; };
+    return count;
+}
+
+pub fn terminateTask(pid: u32) bool {
+    for (&app_tasks) |*task| if (task.active and task.pid == pid) {
+        task.active = false;
+        task.artifact_len = 0;
+        if (active_task_pid == pid) active_task_pid = null;
+        return true;
+    };
+    return false;
+}
+
+pub fn drawTask(pid: u32, x: u64, y: u64, width: u64, height: u64) bool {
+    for (app_tasks) |task| if (task.active and task.pid == pid) {
+        if (active_task_pid != pid) {
+            artifact = task.artifact;
+            artifact_len = task.artifact_len;
+            preview_enabled = true;
+            active_task_pid = pid;
+            resetFileCache();
+        }
+        drawPreview(x, y, width, height);
+        return true;
+    };
+    return false;
 }
 
 fn resetFileCache() void {
