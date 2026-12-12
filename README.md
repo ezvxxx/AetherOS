@@ -31,7 +31,7 @@ AetherOS is an experimental x86-64 operating system with its own UEFI loader, a 
 - xHCI USB mass-storage hot-plug
 - Ethernet networking and an HTML/CSS browser
 - AetherLang Studio for building `.ath` apps
-- System Info and Users are built-in AetherLang apps, compiled to `.ath` tasks at launch
+- System Info, Users, Network Status, and About are precompiled `.ath` apps embedded in the OS
 - Basic `.sh` scripts with comments and sequential built-in commands
 
 ## Build on Windows
@@ -79,7 +79,7 @@ std.os.info(36, 72, blue);
 
 Build it in Studio to create an `.ath` app.
 
-See [the AetherLang SDK reference](docs/aetherlang-api.md) for available UI, OS, graphics, and filesystem calls. Built-in `.aeth` app sources are in `apps/builtin/`.
+See [the AetherLang SDK reference](docs/aetherlang-api.md) for available UI, OS, graphics, and filesystem calls. Embedded app binaries are in `apps/builtin/`.
 
 ## Run a shell script
 

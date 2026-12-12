@@ -1,6 +1,6 @@
 # AetherLang SDK
 
-AetherLang source (`.aeth`) compiles to AetherOS bytecode (`.ath`). AetherOS validates that bytecode and renders it in a managed app window. Built-in app sources live in `apps/builtin/`; **System Info** and **Users** are currently compiled and launched through this same path.
+AetherLang source (`.aeth`) compiles to AetherOS bytecode (`.ath`). AetherOS validates that bytecode and renders it in a managed app window. Built-in apps are stored as precompiled `.ath` binaries in `apps/builtin/` and embedded into the kernel; the system does not need their `.aeth` source at runtime.
 
 ## Imports and constants
 

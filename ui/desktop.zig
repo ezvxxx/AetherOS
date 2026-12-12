@@ -23,7 +23,7 @@ const brand = @import("../graphics/brand.zig");
 
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
-const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager };
+const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about };
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
@@ -34,10 +34,10 @@ const file_menu_items = [_][]const u8{ "New Window", "New Folder", "Close Window
 const edit_menu_items = [_][]const u8{ "Cut", "Copy", "Paste" };
 const view_menu_items = [_][]const u8{ "Refresh", "Light Theme", "Dark Theme", "Show Desktop" };
 const go_menu_items = [_][]const u8{ "Home", "Desktop", "Computer", "USB Drive" };
-const window_menu_items = [_][]const u8{ "Files", "Settings", "Terminal", "Text Editor", "System Info", "Browser", "Image Viewer", "Aether Dodge", "Users", "AetherLang Studio", "Aether App", "Media Player", "Zip Tool", "Task Manager", "Minimize", "Maximize", "Close" };
+const window_menu_items = [_][]const u8{ "Files", "Settings", "Terminal", "Text Editor", "System Info", "Browser", "Image Viewer", "Aether Dodge", "Users", "AetherLang Studio", "Aether App", "Media Player", "Zip Tool", "Task Manager", "Network Status", "About AetherOS", "Minimize", "Maximize", "Close" };
 const help_menu_items = [_][]const u8{"About AetherOS"};
-const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool, .task_manager };
-const app_task_first_slot = 14;
+const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool, .task_manager, .network_status, .about };
+const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
 var shortcuts: [shortcut_capacity]Shortcut = undefined;
 var shortcut_count: usize = 0;
@@ -977,6 +977,8 @@ pub fn appSlot(app: s.App) usize {
         .media_player => 11,
         .zip_tool => 12,
         .task_manager => 13,
+        .network_status => 14,
+        .about => 15,
         .none => 0,
     };
 }
@@ -997,6 +999,8 @@ pub fn appTitle(app: s.App) []const u8 {
         .media_player => "Media Player",
         .zip_tool => "Zip Tool",
         .task_manager => "Task Manager",
+        .network_status => "Network Status",
+        .about => "About AetherOS",
         .none => "AetherOS",
     };
 }
@@ -1004,11 +1008,19 @@ pub fn appTitle(app: s.App) []const u8 {
 pub fn launchApp(app: s.App) void {
     if (app == .none) return;
     if (app == .system) {
-        launchBuiltinAetherApp("System Info", aetherlang.system_info_source);
+        launchBuiltinAthApp("System Info", aetherlang.system_info_image);
         return;
     }
     if (app == .accounts) {
-        launchBuiltinAetherApp("Users", aetherlang.users_source);
+        launchBuiltinAthApp("Users", aetherlang.users_image);
+        return;
+    }
+    if (app == .network_status) {
+        launchBuiltinAthApp("Network Status", aetherlang.network_status_image);
+        return;
+    }
+    if (app == .about) {
+        launchBuiltinAthApp("About AetherOS", aetherlang.about_image);
         return;
     }
     const index = appSlot(app);
@@ -1054,7 +1066,7 @@ pub fn launchApp(app: s.App) void {
     s.start_menu_open = false;
 }
 
-fn launchBuiltinAetherApp(name: []const u8, source: []const u8) void {
+fn launchBuiltinAthApp(name: []const u8, image: []const u8) void {
     for (app_task_first_slot..s.windows.len) |index| {
         const win = &s.windows[index];
         if (!win.open or win.task_id == 0) continue;
@@ -1067,8 +1079,8 @@ fn launchBuiltinAetherApp(name: []const u8, source: []const u8) void {
             }
         }
     }
-    const pid = aetherlang.startSourceTask(name, source) orelse {
-        notifications.show(if (aetherlang.status_len != 0) aetherlang.status[0..aetherlang.status_len] else "Could not start built-in AetherLang app");
+    const pid = aetherlang.startTask(name, image) orelse {
+        notifications.show("Built-in .ath image is invalid or task slots are full");
         return;
     };
     if (!openAetherTaskWindow(pid)) {
@@ -1374,8 +1386,8 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 acpi.reboot();
                 return;
             }
-            if (offset_y >= 76 and offset_y < 76 + menu_apps.len * 32) {
-                const row = (offset_y - 76) / 32;
+            if (offset_y >= 76 and offset_y < 76 + menu_apps.len * 28) {
+                const row = (offset_y - 76) / 28;
                 var filtered_index: usize = 0;
                 for (menu_apps) |app| {
                     if (!appMatches(app)) continue;
@@ -2112,6 +2124,7 @@ pub fn drawWindow(index: usize) void {
             font.drawText(cx, win.y + win.h -| 22, zip_tool.status, 1, muted);
         },
         .game => game.draw(win),
+        .network_status, .about => {},
         .accounts => {
             font.drawText(cx, cy, "Current local account", 1, accent);
             font.drawText(cx, cy + 28, s.account_name[0..nameLen(&s.account_name)], 1, text);
@@ -2463,6 +2476,8 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
         .media_player => canvas.color(205, 77, 119),
         .zip_tool => canvas.color(182, 137, 57),
         .task_manager => canvas.color(73, 116, 156),
+        .network_status => canvas.color(53, 143, 158),
+        .about => canvas.color(92, 107, 176),
         .none => canvas.color(90, 100, 112),
     };
     const light = canvas.color(248, 250, 255);
@@ -2568,6 +2583,17 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
             canvas.fillRect(x + 7 * unit, y + 12 * unit, 8 * unit, 2 * unit, base);
             canvas.fillRect(x + 7 * unit, y + 16 * unit, 10 * unit, 2 * unit, base);
         },
+        .network_status => {
+            canvas.fillRoundedRect(x + 4 * unit, y + 5 * unit, 18 * unit, 14 * unit, 3 * unit, light);
+            canvas.fillRoundedRect(x + 7 * unit, y + 9 * unit, 3 * unit, 3 * unit, unit, base);
+            canvas.fillRect(x + 12 * unit, y + 9 * unit, 7 * unit, 2 * unit, base);
+            canvas.fillRoundedRect(x + 7 * unit, y + 14 * unit, 3 * unit, 3 * unit, unit, base);
+            canvas.fillRect(x + 12 * unit, y + 14 * unit, 7 * unit, 2 * unit, base);
+        },
+        .about => {
+            canvas.fillRoundedRect(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, 9 * unit, light);
+            font.drawTextCentered(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, "i", @intCast(unit), base);
+        },
         .none => font.drawTextCentered(x, y, size, size, "A", 1, foreground),
     }
 }
@@ -2605,8 +2631,8 @@ pub fn drawDock() void {
         var visible_row: usize = 0;
         for (menu_apps) |app| {
             if (!appMatches(app)) continue;
-            const row_y = menu_y + 78 + @as(u64, @intCast(visible_row)) * 32;
-            if (row_y + 30 >= menu_y + 516) break;
+            const row_y = menu_y + 78 + @as(u64, @intCast(visible_row)) * 28;
+            if (row_y + 26 >= menu_y + 516) break;
             const label = appTitle(app);
             drawAppIcon(22, row_y + 2, 26, app, white);
             font.drawText(52, row_y + 10, label, 1, white);

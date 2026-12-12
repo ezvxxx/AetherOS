@@ -7,8 +7,10 @@ const fat32 = @import("../fs/storage.zig");
 const pmm = @import("../memory/pmm.zig");
 
 pub const max_artifact = 2048;
-pub const system_info_source = @embedFile("builtin/system_info.aeth");
-pub const users_source = @embedFile("builtin/users.aeth");
+pub const system_info_image = @embedFile("builtin/system_info.ath");
+pub const users_image = @embedFile("builtin/users.ath");
+pub const network_status_image = @embedFile("builtin/network_status.ath");
+pub const about_image = @embedFile("builtin/about.ath");
 pub var artifact: [max_artifact]u8 = @splat(0);
 pub var artifact_len: usize = 0;
 pub var status: [96]u8 = @splat(0);
@@ -527,12 +529,6 @@ pub fn activateArtifact(length: usize) bool {
     preview_enabled = true;
     setStatus("");
     return true;
-}
-
-/// Compile a built-in AetherLang source and create a managed app task from it.
-pub fn startSourceTask(name: []const u8, source: []const u8) ?u32 {
-    if (!compile(source)) return null;
-    return startTask(name, artifact[0..artifact_len]);
 }
 
 /// Create an independent managed AetherLang app task with its own bytecode image.
