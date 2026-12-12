@@ -1,0 +1,22 @@
+app "Users"
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+const background: u32 = 0xf4f6fb;
+const ink: u32 = 0x20242b;
+const muted: u32 = 0x596273;
+const card: u32 = 0xffffff;
+const accent: u32 = 0x315fbd;
+
+gfx.clear(background);
+ui.roundedPanel(14, 12, 568, 46, 8, accent);
+ui.label(30, 30, card, "Users and account");
+ui.roundedPanel(14, 68, 568, 132, 8, card);
+ui.label(30, 84, muted, "Current local account");
+os.account(30, 112, ink);
+ui.roundedPanel(14, 210, 568, 78, 8, card);
+ui.label(30, 226, muted, "Account management");
+ui.label(30, 250, ink, "Create: useradd NAME    Switch: su NAME");
+ui.label(30, 278, muted, "Account files are stored on the data disk.");

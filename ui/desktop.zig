@@ -1003,6 +1003,14 @@ pub fn appTitle(app: s.App) []const u8 {
 
 pub fn launchApp(app: s.App) void {
     if (app == .none) return;
+    if (app == .system) {
+        launchBuiltinAetherApp("System Info", aetherlang.system_info_source);
+        return;
+    }
+    if (app == .accounts) {
+        launchBuiltinAetherApp("Users", aetherlang.users_source);
+        return;
+    }
     const index = appSlot(app);
     const win = &s.windows[index];
     if (win.open and !win.minimized) {
@@ -1044,6 +1052,29 @@ pub fn launchApp(app: s.App) void {
     }
     s.active_window = @intCast(index);
     s.start_menu_open = false;
+}
+
+fn launchBuiltinAetherApp(name: []const u8, source: []const u8) void {
+    for (app_task_first_slot..s.windows.len) |index| {
+        const win = &s.windows[index];
+        if (!win.open or win.task_id == 0) continue;
+        if (taskName(win.task_id)) |existing_name| {
+            if (std.mem.eql(u8, existing_name, name)) {
+                win.minimized = false;
+                s.active_window = @intCast(index);
+                s.start_menu_open = false;
+                return;
+            }
+        }
+    }
+    const pid = aetherlang.startSourceTask(name, source) orelse {
+        notifications.show(if (aetherlang.status_len != 0) aetherlang.status[0..aetherlang.status_len] else "Could not start built-in AetherLang app");
+        return;
+    };
+    if (!openAetherTaskWindow(pid)) {
+        _ = aetherlang.terminateTask(pid);
+        notifications.show("No free window slot for AetherLang app");
+    }
 }
 
 /// Open a compiled AetherLang binary in its own application window.
@@ -1786,9 +1817,12 @@ pub fn drawWindow(index: usize) void {
         font.drawText(win.x + 162, win.y + 11, name[0..name_len], 1, text);
         font.drawText(win.x + 162 + @as(u64, @intCast(name_len)) * 6, win.y + 11, ")", 1, text);
     } else if (win.app == .aether_runtime and win.task_id != 0) {
-        font.drawText(win.x + 72, win.y + 11, "Aether App", 1, text);
-        font.drawText(win.x + 138, win.y + 11, "PID", 1, muted);
-        font.drawTextNumber(win.x + 156, win.y + 11, win.task_id, "", 0, muted);
+        const title_name = taskName(win.task_id) orelse "Aether App";
+        const title_label = if (std.mem.endsWith(u8, title_name, ".ath")) title_name[0 .. title_name.len - 4] else title_name;
+        const visible = @min(title_label.len, @as(usize, @intCast((win.w -| 180) / 6)));
+        font.drawText(win.x + 72, win.y + 11, title_label[0..visible], 1, text);
+        font.drawText(win.x + win.w -| 86, win.y + 11, "PID", 1, muted);
+        font.drawTextNumber(win.x + win.w -| 68, win.y + 11, win.task_id, "", 0, muted);
     } else {
         font.drawText(win.x + 72, win.y + 11, appTitle(win.app), 1, text);
     }

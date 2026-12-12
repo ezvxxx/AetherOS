@@ -1,0 +1,24 @@
+app "System Info"
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+const background: u32 = 0xf4f6fb;
+const ink: u32 = 0x20242b;
+const muted: u32 = 0x596273;
+const card: u32 = 0xffffff;
+const accent: u32 = 0x315fbd;
+
+gfx.clear(background);
+ui.roundedPanel(14, 12, 568, 46, 8, accent);
+ui.label(30, 30, card, "System Information");
+ui.roundedPanel(14, 68, 568, 102, 8, card);
+os.info(28, 82, ink);
+ui.roundedPanel(14, 178, 275, 82, 8, card);
+os.memory(28, 192, ink);
+ui.roundedPanel(299, 178, 283, 82, 8, card);
+os.account(313, 192, ink);
+ui.roundedPanel(14, 268, 568, 94, 8, card);
+os.devices(28, 282, muted);
+os.network(28, 330, accent);

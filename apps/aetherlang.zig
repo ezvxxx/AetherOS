@@ -7,6 +7,8 @@ const fat32 = @import("../fs/storage.zig");
 const pmm = @import("../memory/pmm.zig");
 
 pub const max_artifact = 2048;
+pub const system_info_source = @embedFile("builtin/system_info.aeth");
+pub const users_source = @embedFile("builtin/users.aeth");
 pub var artifact: [max_artifact]u8 = @splat(0);
 pub var artifact_len: usize = 0;
 pub var status: [96]u8 = @splat(0);
@@ -45,6 +47,10 @@ const Op = enum(u8) {
     clock = 9,
     file_list = 10,
     file_text = 11,
+    rounded_rect = 12,
+    memory_info = 13,
+    device_info = 14,
+    account_info = 15,
 };
 
 const Import = struct {
@@ -226,7 +232,7 @@ fn stringValue(token: []const u8) ?[]const u8 {
     return item.string[0..item.string_len];
 }
 
-fn emitSystemCall(line: []const u8, name: []const u8, op: Op, output: *[5][]const u8) bool {
+fn emitSystemCall(line: []const u8, name: []const u8, op: Op, output: *[6][]const u8) bool {
     const count = arguments(line, name, output) orelse return false;
     if (count != 3) return false;
     const x = number(output[0], 4096) orelse return false;
@@ -241,7 +247,7 @@ fn emitSystemCall(line: []const u8, name: []const u8, op: Op, output: *[5][]cons
     return true;
 }
 
-fn arguments(line: []const u8, name: []const u8, output: *[5][]const u8) ?usize {
+fn arguments(line: []const u8, name: []const u8, output: *[6][]const u8) ?usize {
     const start = std.mem.indexOf(u8, line, name) orelse return null;
     var i = start + name.len;
     while (i < line.len and line[i] != '(') : (i += 1) {}
@@ -267,6 +273,7 @@ fn arguments(line: []const u8, name: []const u8, output: *[5][]const u8) ?usize 
 fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, module, "ui")) {
         if (std.mem.eql(u8, method, "panel")) return "rect";
+        if (std.mem.eql(u8, method, "roundedPanel") or std.mem.eql(u8, method, "roundRect")) return "rounded_rect";
         if (std.mem.eql(u8, method, "label")) return "text";
         if (std.mem.eql(u8, method, "border")) return "outline";
         if (std.mem.eql(u8, method, "divider")) return "line";
@@ -275,6 +282,9 @@ fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, method, "info") or std.mem.eql(u8, method, "systemInfo")) return "sys_info";
         if (std.mem.eql(u8, method, "network") or std.mem.eql(u8, method, "networkInfo")) return "network_info";
         if (std.mem.eql(u8, method, "clock")) return "clock";
+        if (std.mem.eql(u8, method, "memory")) return "memory_info";
+        if (std.mem.eql(u8, method, "devices") or std.mem.eql(u8, method, "hardware")) return "device_info";
+        if (std.mem.eql(u8, method, "account")) return "account_info";
     } else if (std.mem.eql(u8, module, "fs")) {
         if (std.mem.eql(u8, method, "list") or std.mem.eql(u8, method, "listDirectory")) return "file_list";
         if (std.mem.eql(u8, method, "readText")) return "file_text";
@@ -323,7 +333,7 @@ fn emitLine(raw_line: []const u8) bool {
     const call = resolveCall(line) orelse return false;
     const operation = call.canonical;
     const method = call.method;
-    var args: [5][]const u8 = undefined;
+    var args: [6][]const u8 = undefined;
     if (std.mem.eql(u8, operation, "clear")) {
         const count = arguments(line, method, &args) orelse return false;
         if (count != 1) return false;
@@ -389,6 +399,23 @@ fn emitLine(raw_line: []const u8) bool {
         put32(color);
         return true;
     }
+    if (std.mem.eql(u8, operation, "rounded_rect")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 6) return false;
+        var values: [5]u16 = undefined;
+        for (0..4) |i| values[i] = @intCast(number(args[i], 4096) orelse return false);
+        values[4] = @intCast(number(args[4], 128) orelse return false);
+        const color = number(args[5], 0xffffff) orelse return false;
+        if (artifact_len + 15 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.rounded_rect);
+        artifact_len += 1;
+        for (values) |value| put16(value);
+        put32(color);
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "memory_info")) return emitSystemCall(line, method, .memory_info, &args);
+    if (std.mem.eql(u8, operation, "device_info")) return emitSystemCall(line, method, .device_info, &args);
+    if (std.mem.eql(u8, operation, "account_info")) return emitSystemCall(line, method, .account_info, &args);
     if (std.mem.eql(u8, operation, "sys_info")) return emitSystemCall(line, method, .system_info, &args);
     if (std.mem.eql(u8, operation, "network_info")) return emitSystemCall(line, method, .network_info, &args);
     if (std.mem.eql(u8, operation, "clock")) return emitSystemCall(line, method, .clock, &args);
@@ -500,6 +527,12 @@ pub fn activateArtifact(length: usize) bool {
     preview_enabled = true;
     setStatus("");
     return true;
+}
+
+/// Compile a built-in AetherLang source and create a managed app task from it.
+pub fn startSourceTask(name: []const u8, source: []const u8) ?u32 {
+    if (!compile(source)) return null;
+    return startTask(name, artifact[0..artifact_len]);
 }
 
 /// Create an independent managed AetherLang app task with its own bytecode image.
@@ -628,7 +661,22 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 drawCircle(x, y, width, height, cx, cy, radius, color);
                 pos += 10;
             },
-            @intFromEnum(Op.system_info), @intFromEnum(Op.network_info), @intFromEnum(Op.clock), @intFromEnum(Op.file_list) => {
+            @intFromEnum(Op.rounded_rect) => {
+                if (pos + 14 > artifact_len) return;
+                const rx = get16(&artifact, pos);
+                const ry = get16(&artifact, pos + 2);
+                const rw = get16(&artifact, pos + 4);
+                const rh = get16(&artifact, pos + 6);
+                const radius = get16(&artifact, pos + 8);
+                const color = toColor(get32(&artifact, pos + 10));
+                if (rx < width and ry < height) {
+                    const draw_w = @min(@as(u64, rw), width - rx);
+                    const draw_h = @min(@as(u64, rh), height - ry);
+                    canvas.fillRoundedRect(x + rx, y + ry, draw_w, draw_h, @min(@as(u64, radius), @min(draw_w, draw_h) / 2), color);
+                }
+                pos += 14;
+            },
+            @intFromEnum(Op.system_info), @intFromEnum(Op.network_info), @intFromEnum(Op.clock), @intFromEnum(Op.file_list), @intFromEnum(Op.memory_info), @intFromEnum(Op.device_info), @intFromEnum(Op.account_info) => {
                 if (pos + 8 > artifact_len) return;
                 const tx = get16(&artifact, pos);
                 const ty = get16(&artifact, pos + 2);
@@ -638,6 +686,9 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                     @intFromEnum(Op.network_info) => drawNetworkInfo(x, y, width, height, tx, ty, color),
                     @intFromEnum(Op.clock) => drawClock(x, y, width, height, tx, ty, color),
                     @intFromEnum(Op.file_list) => drawFileList(x, y, width, height, tx, ty, color),
+                    @intFromEnum(Op.memory_info) => drawMemoryInfo(x, y, width, height, tx, ty, color),
+                    @intFromEnum(Op.device_info) => drawDeviceInfo(x, y, width, height, tx, ty, color),
+                    @intFromEnum(Op.account_info) => drawAccountInfo(x, y, width, height, tx, ty, color),
                     else => {},
                 }
                 pos += 8;
@@ -764,6 +815,33 @@ fn drawSystemInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u1
     drawApiText(origin_x, origin_y, clip_w, clip_h, tx, @intCast(@min(row, 0xffff)), color, if (state.boot_is_uefi) "Firmware: UEFI" else "Firmware: BIOS");
     row += 16;
     drawApiText(origin_x, origin_y, clip_w, clip_h, tx, @intCast(@min(row, 0xffff)), color, if (state.fs_mounted) "Storage: filesystem ready" else "Storage: no disk");
+}
+
+fn drawMemoryInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {
+    var line: [80]u8 = undefined;
+    const total = pmm.totalMemoryBytes() / (1024 * 1024);
+    const used = pmm.usedMemoryBytes() / (1024 * 1024);
+    const first = std.fmt.bufPrint(&line, "Memory: {d} MiB total", .{total}) catch return;
+    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, first);
+    const second = std.fmt.bufPrint(&line, "In use: {d} MiB", .{used}) catch return;
+    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, second);
+}
+
+fn drawDeviceInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {
+    var line: [80]u8 = undefined;
+    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, "Processor: x86-64");
+    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, if (state.boot_is_uefi) "Firmware: UEFI" else "Firmware: BIOS");
+    const usb = std.fmt.bufPrint(&line, "USB: {d} controller(s), {d} connected", .{ state.usb_controller_count, state.usb_connected_ports }) catch return;
+    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 32, color, usb);
+}
+
+fn drawAccountInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {
+    var home_len: usize = 0;
+    while (home_len < state.account_home.len and state.account_home[home_len] != 0) : (home_len += 1) {}
+    var account_len: usize = 0;
+    while (account_len < state.account_name.len and state.account_name[account_len] != 0) : (account_len += 1) {}
+    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, state.account_name[0..account_len]);
+    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, state.account_home[0..home_len]);
 }
 
 fn drawNetworkInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {

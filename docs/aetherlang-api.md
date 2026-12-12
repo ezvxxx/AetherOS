@@ -1,0 +1,57 @@
+# AetherLang SDK
+
+AetherLang source (`.aeth`) compiles to AetherOS bytecode (`.ath`). AetherOS validates that bytecode and renders it in a managed app window. Built-in app sources live in `apps/builtin/`; **System Info** and **Users** are currently compiled and launched through this same path.
+
+## Imports and constants
+
+```zig
+app "System Monitor"
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+const background: u32 = 0xf4f6fb;
+const ink: u32 = 0x20242b;
+```
+
+Imported modules currently include `std`, `ui`, `os`, `fs`, and `graphics`. User libraries can be imported from `.alib` files in the current folder and can export constants.
+
+## Current calls
+
+| Module | Calls | Purpose |
+|---|---|---|
+| `ui` | `panel(x, y, w, h, color)` | Filled rectangle |
+| `ui` | `roundedPanel(x, y, w, h, radius, color)` | Rounded filled panel |
+| `ui` | `label(x, y, color, text)` | Draw text |
+| `ui` | `border(x, y, w, h, color)` | Rectangle outline |
+| `ui` | `divider(x1, y1, x2, y2, color)` | Draw a line |
+| `ui` | `circle(cx, cy, radius, color)` | Draw a circle |
+| `os` | `info(x, y, color)` | OS, memory total, display, firmware, and storage state |
+| `os` | `memory(x, y, color)` | Total and used memory |
+| `os` | `devices(x, y, color)` | CPU, firmware, and detected USB controllers/ports |
+| `os` | `network(x, y, color)` | Ethernet/DHCP status or IPv4 address |
+| `os` | `clock(x, y, color)` | Current time and date |
+| `os` | `account(x, y, color)` | Active account and home path |
+| `fs` | `list(x, y, color)` | List the current directory |
+| `fs` | `readText(x, y, color, filename)` | Render a text file from the current directory |
+| `graphics` | `clear(color)`, `rect(...)`, `outline(...)`, `line(...)`, `circle(...)`, `text(...)` | Drawing primitives |
+
+Coordinates are relative to the app content area. Colors use `0xRRGGBB`. Drawing is clipped to the app window.
+
+## Example
+
+```zig
+app "Hello"
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.roundedPanel(16, 16, 300, 96, 8, 0xffffff);
+ui.label(30, 32, 0x20242b, "Hello from AetherOS");
+os.memory(30, 58, 0x596273);
+```
+
+This SDK currently describes static drawing calls. Event handlers, interactive widgets, and general-purpose control flow are not implemented yet.
