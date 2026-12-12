@@ -10,3 +10,7 @@
 
 # Nested repository metadata and transient Zig dependency downloads.
 **/.git/
+
+# Local filesystem image helper scripts.
+/make-ext2-image.ps1
+/make-fat32-image.ps1
