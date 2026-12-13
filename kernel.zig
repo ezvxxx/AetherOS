@@ -183,16 +183,29 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
                 redraw = true;
             }
         }
-        if (state.windows[7].open and !state.windows[7].minimized and game.update()) redraw = true;
-        if (state.windows[11].open and !state.windows[11].minimized and media_player.update()) redraw = true;
-        if (desktop.updateAnimations()) redraw = true;
+        const structural_redraw = redraw;
+        const game_changed = state.windows[7].open and !state.windows[7].minimized and game.update();
+        const media_changed = state.windows[11].open and !state.windows[11].minimized and media_player.update();
+        const animation_changed = desktop.updateAnimations();
+        if (game_changed or media_changed or animation_changed) redraw = true;
         const clock_changed = rtc.updateClock();
         if (keyboard_changed) redraw = true;
         if (redraw) {
             if (frame_trace_pending) panic_handler.trace("ui: first frame draw start");
             if (is_first_frame and state.boot_splash_visible) brand.finishBootSplash();
-            desktop.drawDesktop();
-            if (is_first_frame) canvas.presentFrame() else canvas.presentChangedFrame();
+            const active: usize = if (state.active_window >= 0) @intCast(state.active_window) else state.windows.len;
+            const window_only = !structural_redraw and !animation_changed and desktop.canDrawWindowRegion() and canvas.hasBackbuffer() and active < state.windows.len and
+                ((keyboard_changed and keyboard.active_window_only_update and !game_changed and !media_changed) or
+                (!keyboard_changed and game_changed and !media_changed and active == 7) or
+                (!keyboard_changed and media_changed and !game_changed and active == 11));
+            if (window_only) {
+                const win = state.windows[active];
+                desktop.drawWindowRegion(active);
+                canvas.presentRegion(win.x, win.y, win.w, win.h);
+            } else {
+                desktop.drawDesktop();
+                if (is_first_frame) canvas.presentFrame() else canvas.presentChangedFrame();
+            }
             if (frame_trace_pending) {
                 panic_handler.trace("ui: first frame presented");
                 frame_trace_pending = false;

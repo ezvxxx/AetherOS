@@ -87,7 +87,7 @@ pub fn drawScaled(picture: Picture, x: u64, y: u64, width: u64, height: u64) voi
             const sx: usize = @intCast(@min(picture.width - 1, ((dx - x) * picture.width) / width));
             const source = picture.pixels[sy * picture.width + sx];
             const index = @as(usize, @intCast(dy)) * stride + @as(usize, @intCast(dx));
-            s.pixels[index] = over(source, s.pixels[index]);
+            if (canvas.inClip(dx, dy)) s.pixels[index] = over(source, s.pixels[index]);
         }
     }
 }
@@ -117,7 +117,7 @@ pub fn drawRegion(picture: Picture, x: u64, y: u64, source_y: usize, width: u64,
         for (0..draw_w) |column| {
             const pixel = picture.pixels[source + column];
             const index = dest + column;
-            s.pixels[index] = over(pixel, s.pixels[index]);
+            if (canvas.inClip(x + column, y + row)) s.pixels[index] = over(pixel, s.pixels[index]);
         }
     }
 }
@@ -151,7 +151,7 @@ pub fn drawCover(picture: Picture, x: u64, y: u64, width: u64, height: u64, alig
             const sx = crop_x + @min(crop_w - 1, @as(usize, @intCast((dx - x) * crop_w / width)));
             const source = picture.pixels[sy * picture.width + sx];
             const index = @as(usize, @intCast(dy)) * stride + @as(usize, @intCast(dx));
-            s.pixels[index] = over(source, s.pixels[index]);
+            if (canvas.inClip(dx, dy)) s.pixels[index] = over(source, s.pixels[index]);
         }
     }
 }

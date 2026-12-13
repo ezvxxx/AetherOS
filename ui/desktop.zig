@@ -2649,6 +2649,8 @@ pub fn drawActiveWindow() ?usize {
 fn drawLayeredWindow(index: usize) void {
     const win = s.windows[index];
     if (!win.open or win.minimized) return;
+    const bounds = canvas.clipBounds();
+    if (win.x >= bounds.right or win.y >= bounds.bottom or win.x +| win.w <= bounds.left or win.y +| win.h <= bounds.top) return;
     if (window_layer == null) {
         const bytes = s.fb.pitch * s.fb.height;
         if (bytes != 0 and bytes <= 128 * 1024 * 1024) {
@@ -2657,10 +2659,10 @@ fn drawLayeredWindow(index: usize) void {
         }
     }
     const layer = window_layer orelse { drawWindow(index); return; };
-    const left: usize = @intCast(@min(win.x, s.fb.width));
-    const top: usize = @intCast(@min(win.y, s.fb.height));
-    const right: usize = @intCast(@min(win.x +| win.w, s.fb.width));
-    const bottom: usize = @intCast(@min(win.y +| win.h, s.fb.height));
+    const left: usize = @intCast(@max(win.x, bounds.left));
+    const top: usize = @intCast(@max(win.y, bounds.top));
+    const right: usize = @intCast(@min(win.x +| win.w, bounds.right));
+    const bottom: usize = @intCast(@min(win.y +| win.h, bounds.bottom));
     const stride: usize = @intCast(s.fb.pitch / 4);
     for (top..bottom) |y| @memset(layer[y * stride + left .. y * stride + right], 0x01000000);
     const destination = s.pixels;
@@ -2685,6 +2687,19 @@ fn drawLayeredWindow(index: usize) void {
             destination[offset] = blended;
         }
     }
+}
+
+pub fn canDrawWindowRegion() bool {
+    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and desktop_menu == .none and !s.dragging;
+}
+
+pub fn drawWindowRegion(index: usize) void {
+    if (index >= s.windows.len) return;
+    const win = s.windows[index];
+    if (!win.open or win.minimized) return;
+    canvas.setClip(win.x, win.y, win.w, win.h);
+    drawDesktop();
+    canvas.clearClip();
 }
 
 pub fn drawDesktop() void {

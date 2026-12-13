@@ -5,6 +5,18 @@ const gpu = @import("../drivers/virtio_gpu.zig");
 var cursor_drawn = false;
 var cursor_x: u64 = 0;
 var cursor_y: u64 = 0;
+pub const Clip = struct { left: u64, top: u64, right: u64, bottom: u64 };
+var clip: ?Clip = null;
+
+pub fn setClip(x: u64, y: u64, w: u64, h: u64) void {
+    clip = .{ .left = x, .top = y, .right = @min(x +| w, s.fb.width), .bottom = @min(y +| h, s.fb.height) };
+}
+pub fn clearClip() void { clip = null; }
+pub fn clipBounds() Clip { return clip orelse .{ .left = 0, .top = 0, .right = s.fb.width, .bottom = s.fb.height }; }
+pub fn inClip(x: u64, y: u64) bool {
+    const bounds = clipBounds();
+    return x >= bounds.left and x < bounds.right and y >= bounds.top and y < bounds.bottom;
+}
 
 /// Allocate an off-screen frame so complex UI drawing is never shown midway.
 pub fn initBackbuffer() bool {
@@ -132,17 +144,23 @@ pub fn color(r: u8, g: u8, b: u8) u32 {
 }
 
 pub fn putPixel(x: u64, y: u64, value: u32) void {
-    if (x >= s.fb.width or y >= s.fb.height) return;
+    if (x >= s.fb.width or y >= s.fb.height or !inClip(x, y)) return;
     const stride: usize = @intCast(s.fb.pitch / 4);
     s.pixels[@as(usize, @intCast(y)) * stride + @as(usize, @intCast(x))] = value;
 }
 
 pub fn fillRect(x: u64, y: u64, w: u64, h: u64, value: u32) void {
     if (x >= s.fb.width or y >= s.fb.height or w == 0 or h == 0) return;
-    const clipped_w = @min(w, s.fb.width - x);
-    const clipped_h = @min(h, s.fb.height - y);
+    const bounds = clipBounds();
+    const left = @max(x, bounds.left);
+    const top = @max(y, bounds.top);
+    const right = @min(x +| w, bounds.right);
+    const bottom = @min(y +| h, bounds.bottom);
+    if (left >= right or top >= bottom) return;
+    const clipped_w = right - left;
+    const clipped_h = bottom - top;
     const stride: usize = @intCast(s.fb.pitch / 4);
-    const start: usize = @as(usize, @intCast(y)) * stride + @as(usize, @intCast(x));
+    const start: usize = @as(usize, @intCast(top)) * stride + @as(usize, @intCast(left));
     const row_width: usize = @intCast(clipped_w);
     var row: u64 = 0;
     while (row < clipped_h) : (row += 1) {

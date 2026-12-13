@@ -127,9 +127,16 @@ pub fn drawFit(data: []const u8, x: u64, y: u64, w: u64, h: u64, cover: bool) bo
     const stride: usize = @intCast(s.fb.pitch / 4);
     const left: usize = @intCast(x);
     const top: usize = @intCast(y);
+    const bounds = canvas.clipBounds();
+    const copy_left = @max(left, @as(usize, @intCast(bounds.left)));
+    const copy_right = @min(left + width, @as(usize, @intCast(bounds.right)));
+    if (copy_left >= copy_right) return true;
     for (0..height) |row| {
-        const start = (top + row) * stride + left;
-        @memcpy(s.pixels[start .. start + width], cache[row * width .. (row + 1) * width]);
+        const screen_y = top + row;
+        if (screen_y < bounds.top or screen_y >= bounds.bottom) continue;
+        const start = screen_y * stride + copy_left;
+        const source = row * width + copy_left - left;
+        @memcpy(s.pixels[start .. start + copy_right - copy_left], cache[source .. source + copy_right - copy_left]);
     }
     return true;
 }
@@ -187,5 +194,10 @@ pub fn drawWallpaper() void {
     }
     const cache = wallpaper_cache orelse return;
     const stride: usize = @intCast(s.fb.pitch / 4);
-    for (0..h) |row| @memcpy(s.pixels[row * stride .. row * stride + w], cache[row * w .. row * w + w]);
+    const bounds = canvas.clipBounds();
+    const left: usize = @intCast(bounds.left);
+    const right: usize = @intCast(bounds.right);
+    for (@as(usize, @intCast(bounds.top))..@as(usize, @intCast(bounds.bottom))) |row| {
+        @memcpy(s.pixels[row * stride + left .. row * stride + right], cache[row * w + left .. row * w + right]);
+    }
 }

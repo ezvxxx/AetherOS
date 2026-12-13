@@ -312,7 +312,7 @@ fn channel(value: u32, size: u8, shift: u8) u8 {
 }
 
 fn blend(x: u64, y: u64, ink: u32, alpha: u8) void {
-    if (alpha == 0 or x >= s.fb.width or y >= s.fb.height) return;
+    if (alpha == 0 or x >= s.fb.width or y >= s.fb.height or !canvas.inClip(x, y)) return;
     if (alpha == 255) {
         canvas.putPixel(x, y, ink);
         return;
