@@ -1,16 +1,16 @@
 # AetherLang SDK
 
-AetherLang source (`.aeth`) compiles to AetherOS bytecode (`.ath`). AetherOS validates that bytecode and renders it in a managed app window. Built-in apps are stored as precompiled `.ath` binaries in `apps/builtin/` and embedded into the kernel; the system does not need their `.aeth` source at runtime. Run `python tools/build_builtin_apps.py` to reproducibly regenerate the built-in binaries.
+AetherLang source files use `.aeth`. **AetherLang Studio** compiles them into portable `.ath` packages. The kernel validates each package before starting it, assigns a PID, enforces declared permissions, and renders it in a managed window. The runtime is bounded: a package is limited to 4 KiB of bytecode, 16 clickable widgets, 8 text fields, 4 background timers, and 8 concurrent app tasks.
 
-## Imports and constants
+The current compiler emits SDK API **2** packages. The runtime continues to load API 1 packages. Built-in System Info, Users, Network Status, About, and Settings are authored as `.aeth` in `apps/builtin_src/`, then compiled to `.ath` and embedded in the kernel. Regenerate their images with `python tools/build_builtin_apps.py`.
+
+## Minimal app
 
 ```zig
-app "System Monitor"
+app "Hello AetherOS"
 version "1.0.0"
 icon 0x315fbd
-permissions 0x0
-window 640 440
-redraw always
+window 480 320
 
 const ui = @import("ui");
 const os = @import("os");
@@ -18,61 +18,103 @@ const gfx = @import("graphics");
 
 const background: u32 = 0xf4f6fb;
 const ink: u32 = 0x20242b;
+
+gfx.clear(background);
+ui.roundedPanel(16, 16, 448, 100, 12, 0xffffff);
+ui.label(32, 34, ink, "Hello from a compiled .ath app");
+os.clock(32, 66, ink);
 ```
 
-Imported modules currently include `std`, `ui`, `os`, `fs`, and `graphics`. User libraries can be imported from `.alib` files in the current folder and can export constants.
+Open **AetherLang Studio**, edit a `.aeth` source file, and select **Build**. The output is an `.ath` executable package. You can save it to disk and launch it from Files.
 
-## Current calls
+## Package declarations
 
-| Module | Calls | Purpose |
-|---|---|---|
-| `ui` | `panel(x, y, w, h, color)` | Filled rectangle |
-| `ui` | `roundedPanel(x, y, w, h, radius, color)` | Rounded filled panel |
-| `ui` | `label(x, y, color, text)` | Draw text |
-| `ui` | `border(x, y, w, h, color)` | Rectangle outline |
-| `ui` | `divider(x1, y1, x2, y2, color)` | Draw a line |
-| `ui` | `circle(cx, cy, radius, color)` | Draw a circle |
-| `ui` | `button(id, x, y, w, h, color, label)` | Clickable button |
-| `ui` | `textField(id, x, y, w, h, placeholder)` | Focusable ASCII text input |
-| `os` | `notifyOnClick(id, text)` | Show a notification after a click |
-| `os` | `copyOnClick(id, text)` | Copy text to the shared clipboard |
-| `os` | `launchOnClick(id, appName)` | Launch a built-in app by visible name |
-| `os` | `themeOnClick(id, "light" or "dark")` | Set the desktop theme |
-| `os` | `every(milliseconds, message)` | Show a repeating background notification (1 second to 24 hours) |
-| `os` | `info(x, y, color)` | OS, memory total, display, firmware, and storage state |
-| `os` | `memory(x, y, color)` | Total and used memory |
-| `os` | `devices(x, y, color)` | CPU, firmware, and detected USB controllers/ports |
-| `os` | `network(x, y, color)` | Ethernet/DHCP status or IPv4 address |
-| `os` | `clock(x, y, color)` | Current time and date |
-| `os` | `account(x, y, color)` | Active account and home path |
-| `fs` | `list(x, y, color)` | List the current directory |
-| `fs` | `readText(x, y, color, filename)` | Render a text file from the current directory |
-| `fs` | `writeOnClick(id, filename, text)` | Create or replace a file after a click |
-| `fs` | `writeInputOnClick(buttonId, fieldId, filename)` | Save text input to a file |
-| `fs` | `deleteOnClick(id, filename)` | Delete a file after a click |
-| `graphics` | `clear(color)`, `rect(...)`, `outline(...)`, `line(...)`, `circle(...)`, `text(...)` | Drawing primitives |
+| Declaration | Meaning |
+|---|---|
+| `app "Name"` | Package/window name, up to 32 bytes |
+| `version "1.2.3"` | Three numeric version components |
+| `icon 0x315fbd` | App icon color in `0xRRGGBB` |
+| `permissions 0x7f` | Explicit permissions; used API permissions are also inferred |
+| `window 640 440` | Requested content size; each dimension must be at least 240×160 |
+| `background true` / `background false` | Request or revoke background timer execution |
+| `redraw on_event` / `redraw always` | Package redraw hint |
 
-`app`, `version`, `icon`, `permissions`, `background`, `window`, and `redraw` set package metadata. Permission bits are file read `0x1`, file write `0x2`, notifications `0x4`, clipboard `0x8`, app launch `0x10`, theme change `0x20`, and background timers `0x40`. Required permissions are inferred from used APIs and checked by the runtime. `background true` requests timer permission; timer apps can run while minimized or behind other windows. The Task Manager can pause, resume, or end a running app. Closing its window ends the task.
+`const` values support integer literals and quoted strings, optionally with a type annotation. Imports support the built-in modules below and `.alib` constant libraries in the current directory. The syntax resembles Zig, but this is a small line-oriented app language: arbitrary Zig expressions, general-purpose functions, conditionals, loops, heap access, and pointers are not implemented.
 
-Each app may register up to four repeating notifications. The runtime checks timers from the normal kernel event loop; it does not create a separate thread or allow arbitrary background code. Intervals are bounded to 1 second through 24 hours.
+## Built-in modules
 
-Coordinates are relative to the app content area. Colors use `0xRRGGBB`. Drawing is clipped to the app window. Apps currently support buttons, ASCII text fields, and single-action click handlers; general conditionals and loops are not implemented.
+Coordinates are relative to the app content area. Colors are `0xRRGGBB`. Drawing is clipped to the window.
 
-Format version 1 remains readable. New builds use `.ath` format version 2, which stores app name, semantic version, icon color, permissions, requested window size, and SDK API version. The current SDK API version is 1.
+### `ui`
 
-## Example
+| Call | Effect |
+|---|---|
+| `panel(x, y, w, h, color)` | Filled rectangle |
+| `roundedPanel(x, y, w, h, radius, color)` | Rounded filled panel |
+| `label(x, y, color, text)` | Draw text |
+| `border(x, y, w, h, color)` | Rectangle outline |
+| `divider(x1, y1, x2, y2, color)` | Line |
+| `circle(cx, cy, radius, color)` | Filled circle |
+| `button(id, x, y, w, h, color, label)` | Interactive button; IDs are 0–255 |
+| `textField(id, x, y, w, h, placeholder)` | Focusable, bounded ASCII text field |
+| `notifyOnClick(id, text)` | Show a notification when a matching button is clicked |
+| `launchOnClick(id, appName)` | Launch a built-in app by its visible name |
+| `copyOnClick(id, text)` | Copy text to the system clipboard |
+| `themeOnClick(id, "light" or "dark")` | Change the desktop theme |
+| `every(milliseconds, message)` | Repeating notification timer; 1 second to 24 hours |
 
-```zig
-app "Hello"
+For an action to fire, its action ID must match an interactive button ID. A text field captures typed ASCII, Backspace, and Escape. Click actions run in the kernel event loop; they do not start threads.
 
-const ui = @import("ui");
-const os = @import("os");
-const gfx = @import("graphics");
+### `os`
 
-gfx.clear(0xf4f6fb);
-ui.roundedPanel(16, 16, 300, 96, 8, 0xffffff);
-ui.label(30, 32, 0x20242b, "Hello from AetherOS");
-os.memory(30, 58, 0x596273);
-```
+| Call | Effect |
+|---|---|
+| `info(x, y, color)` | OS, memory total, display, firmware, and storage details |
+| `memory(x, y, color)` | Memory total and usage |
+| `devices(x, y, color)` | CPU, firmware, USB controller and port information |
+| `network(x, y, color)` | Ethernet/DHCP state or IPv4 address |
+| `clock(x, y, color)` | Current time and date |
+| `account(x, y, color)` | Active account and home path |
+| `notifyOnClick`, `copyOnClick`, `launchOnClick`, `themeOnClick`, `every` | Same behavior as their `ui` aliases |
 
-Interactive example sources are in `examples/aetherlang/`.
+`std.info`, `std.network`, `std.clock`, `std.fileList`, and `std.readText` are retained as compatibility aliases.
+
+### `fs`
+
+Filesystem calls use the app task's own working-directory handle. A new task starts in the directory active when it was launched. Each task keeps an independent directory stack, up to 15 nested levels.
+
+| Call | Effect |
+|---|---|
+| `list(x, y, color)` | Render entries in the task's current directory |
+| `readText(x, y, color, filename)` | Render a text file in the task's current directory |
+| `writeOnClick(id, filename, text)` | Create/replace a file after a button click |
+| `writeInputOnClick(buttonId, fieldId, filename)` | Save a text field after a button click |
+| `writeFieldsOnClick(buttonId, filenameFieldId, contentFieldId)` | Save one text field's content under the filename entered in another field |
+| `deleteOnClick(id, filename)` | Delete a file or directory entry after a click |
+| `makeDirectoryOnClick(id, name)` / `mkdirOnClick(id, name)` | Create a directory after a click |
+| `renameOnClick(id, oldName, newName)` | Rename an entry after a click |
+| `changeDirectoryOnClick(id, name)` / `cdOnClick(id, name)` | Enter a child directory; use `".."` to go to its parent |
+
+File writes, deletes, directory creation, and rename require the filesystem write permission. Directory listing, reading, and navigation require filesystem read permission. Filenames are single path components (no slash or backslash); operations are confined to the task's current directory. The active mounted filesystem provides the actual storage implementation.
+
+## Permission bits
+
+The compiler infers required bits from calls and adds them to the package. The runtime validates permissions before accepting a package and checks them again before privileged actions.
+
+| Bit | Constant | Capability |
+|---:|---|---|
+| `0x01` | `permission_fs_read` | List/read/navigate files |
+| `0x02` | `permission_fs_write` | Create, overwrite, rename, or delete entries |
+| `0x04` | `permission_notify` | Notifications |
+| `0x08` | `permission_clipboard` | Clipboard write |
+| `0x10` | `permission_app_launch` | Launch built-in apps |
+| `0x20` | `permission_theme` | Change desktop theme |
+| `0x40` | `permission_background` | Keep bounded timers active while minimized |
+
+## Interactive filesystem example
+
+See [`examples/aetherlang/file_workspace.aeth`](../examples/aetherlang/file_workspace.aeth). It demonstrates listing, text input, saving a file, creating a folder, changing into it, and returning to the parent. Add these permission bits to package metadata if you want to declare them explicitly; the compiler also infers them from the calls.
+
+## Current platform boundary
+
+The SDK exposes safe drawing, basic inputs, notifications, clipboard/theme actions, timers, system information, and filesystem operations. Browser rendering/networking, image and media decoding, archive compression, text-editor behavior, and device drivers still have substantial kernel-side implementations in Zig. This release does **not** claim those native applications have been ported to AetherLang. Porting them requires SDK services for long-running I/O, richer event/state handling, and the corresponding native backends; the `.ath` sandbox intentionally does not expose arbitrary hardware or memory access.

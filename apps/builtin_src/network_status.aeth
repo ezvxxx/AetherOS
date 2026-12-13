@@ -1,0 +1,22 @@
+app "Network Status"
+version "1.0.0"
+icon 0x358f9e
+window 640 440
+redraw on_event
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.roundedPanel(14, 12, 568, 46, 8, 0x315fbd);
+ui.label(30, 30, 0xffffff, "Network Status");
+ui.roundedPanel(14, 68, 568, 96, 8, 0xffffff);
+ui.label(30, 84, 0x596273, "Ethernet connection");
+os.network(30, 112, 0x20242b);
+ui.roundedPanel(14, 174, 568, 100, 8, 0xffffff);
+ui.label(30, 190, 0x596273, "Detected hardware");
+os.devices(30, 218, 0x20242b);
+ui.roundedPanel(14, 284, 568, 72, 8, 0xffffff);
+ui.label(30, 300, 0x596273, "System clock");
+os.clock(30, 324, 0x20242b);

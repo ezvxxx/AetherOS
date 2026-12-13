@@ -1,0 +1,30 @@
+app "File Workspace"
+version "1.0.0"
+icon 0x419d7b
+permissions 0x03
+window 640 440
+
+const ui = @import("ui");
+const fs = @import("fs");
+const gfx = @import("graphics");
+
+const background: u32 = 0xf4f6fb;
+const ink: u32 = 0x20242b;
+const accent: u32 = 0x315fbd;
+
+gfx.clear(background);
+ui.label(20, 18, ink, "File Workspace SDK sample");
+ui.label(20, 44, 0x596273, "This task remembers its own working directory.");
+ui.textField(1, 20, 82, 300, 34, "File name");
+ui.textField(2, 20, 126, 420, 34, "Text to save");
+ui.button(10, 20, 172, 132, 36, accent, "Save note");
+ui.button(11, 160, 172, 132, 36, 0x419d7b, "Make folder");
+ui.button(12, 300, 172, 132, 36, 0x69707c, "Open folder");
+ui.button(13, 440, 172, 132, 36, 0x69707c, "Parent folder");
+ui.label(20, 226, ink, "Current directory");
+fs.list(20, 250, ink);
+
+fs.writeFieldsOnClick(10, 1, 2);
+fs.makeDirectoryOnClick(11, "Workspace");
+fs.changeDirectoryOnClick(12, "Workspace");
+fs.changeDirectoryOnClick(13, "..");

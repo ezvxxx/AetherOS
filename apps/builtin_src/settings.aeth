@@ -1,0 +1,21 @@
+app "Settings"
+version "1.0.0"
+icon 0x69707c
+permissions 0x20
+window 640 440
+
+const ui = @import("ui");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.roundedPanel(14, 12, 568, 46, 8, 0x315fbd);
+ui.label(30, 30, 0xffffff, "Personalization");
+ui.roundedPanel(14, 68, 568, 112, 8, 0xffffff);
+ui.label(30, 84, 0x596273, "Choose the desktop theme");
+ui.button(1, 30, 112, 220, 48, 0xe2e2e2, "Light theme");
+ui.button(2, 270, 112, 220, 48, 0x38383a, "Dark theme");
+ui.themeOnClick(1, "light");
+ui.themeOnClick(2, "dark");
+ui.roundedPanel(14, 194, 568, 94, 8, 0xffffff);
+ui.label(30, 214, 0x20242b, "Wallpapers are preserved when themes change.");
+ui.label(30, 246, 0x596273, "More settings will arrive in later SDK versions.");

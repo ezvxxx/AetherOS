@@ -1,0 +1,20 @@
+app "About AetherOS"
+version "1.0.0"
+icon 0x5c6bb0
+window 640 440
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.roundedPanel(14, 12, 568, 46, 8, 0x315fbd);
+ui.label(30, 30, 0xffffff, "About AetherOS");
+ui.roundedPanel(14, 68, 568, 210, 8, 0xffffff);
+ui.label(30, 88, 0x20242b, "AetherOS");
+ui.label(30, 118, 0x596273, "A 64-bit operating system written in Zig.");
+ui.label(30, 150, 0x596273, "Native apps use the AetherLang .ath format.");
+ui.label(30, 182, 0x596273, "UEFI boot, graphical desktop, and local storage.");
+ui.label(30, 214, 0x596273, "Experimental software for learning and development.");
+ui.roundedPanel(14, 288, 568, 100, 8, 0xffffff);
+os.info(30, 300, 0x315fbd);

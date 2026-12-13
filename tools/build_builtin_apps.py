@@ -1,5 +1,6 @@
 """Rebuild AetherOS's embedded .ath applications deterministically."""
 from pathlib import Path
+import ast
 import struct
 
 OUT = Path(__file__).resolve().parents[1] / "apps" / "builtin"
@@ -38,10 +39,6 @@ def button(widget_id, x, y, width, height, color, label):
     return bytes([16, widget_id]) + b"".join(u16(v) for v in (x, y, width, height)) + u32(color) + bytes([len(raw)]) + raw
 
 
-def theme_action(widget_id, dark):
-    return bytes([22, widget_id, int(dark)])
-
-
 def app(name, version, icon, permissions, width, height, instructions, redraw_on_event=False):
     name_bytes = name.encode("ascii")
     if not 1 <= len(name_bytes) <= 32 or len(instructions) > 255:
@@ -58,9 +55,96 @@ def app(name, version, icon, permissions, width, height, instructions, redraw_on
     header[47:51] = u32(permissions)
     header[51:53] = u16(width)
     header[53:55] = u16(height)
-    header[55] = 1  # AetherLang SDK API version
+    header[55] = 2  # AetherLang SDK API version
     header[56] = int(redraw_on_event)
     return bytes(header) + code
+
+
+def split_arguments(source):
+    result, start, quoted, escaped, depth = [], 0, False, False, 0
+    for index, char in enumerate(source):
+        if quoted:
+            if char == '"' and not escaped:
+                quoted = False
+            escaped = char == "\\" and not escaped
+            if char != "\\":
+                escaped = False
+        elif char == '"':
+            quoted = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            result.append(source[start:index].strip())
+            start = index + 1
+    tail = source[start:].strip()
+    if tail:
+        result.append(tail)
+    return result
+
+
+def value(token):
+    token = token.strip()
+    if token.startswith('"'):
+        return ast.literal_eval(token)
+    return int(token, 0)
+
+
+def compile_source(path):
+    name, version, icon, permissions = "", "1.0.0", 0x315FBD, 0
+    width, height, redraw_on_event = 640, 440, False
+    instructions = []
+    os_ops = {"info": 7, "network": 8, "clock": 9, "list": 10, "memory": 13, "devices": 14, "account": 15}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.endswith(";"):
+            line = line[:-1].rstrip()
+        if not line or line.startswith("//") or line.startswith("const "):
+            continue
+        if line.startswith("app "):
+            name = value(line[4:])
+            continue
+        if line.startswith("version "):
+            version = value(line[8:])
+            continue
+        if line.startswith("icon "):
+            icon = value(line[5:])
+            continue
+        if line.startswith("permissions "):
+            permissions = value(line[12:])
+            continue
+        if line.startswith("window "):
+            width, height = (int(part, 0) for part in line[7:].split())
+            continue
+        if line == "redraw on_event":
+            redraw_on_event = True
+            continue
+        if line.startswith("redraw "):
+            continue
+        open_paren = line.find("(")
+        if open_paren < 0 or not line.endswith(")"):
+            raise ValueError(f"unsupported AetherLang statement in {path.name}: {line}")
+        call = line[:open_paren].split(".")[-1]
+        args = [value(item) for item in split_arguments(line[open_paren + 1:-1])]
+        if call == "clear" and len(args) == 1:
+            instructions.append(clear(args[0]))
+        elif call == "panel" and len(args) == 5:
+            instructions.append(bytes([2]) + b"".join(u16(v) for v in args[:4]) + u32(args[4]))
+        elif call == "roundedPanel" and len(args) == 6:
+            instructions.append(panel(*args[:5], args[5]))
+        elif call == "label" and len(args) == 4:
+            instructions.append(text(*args))
+        elif call == "button" and len(args) == 7:
+            instructions.append(button(*args[:6], args[6]))
+        elif call == "themeOnClick" and len(args) == 2:
+            instructions.append(bytes([22, args[0], int(args[1] == "dark")]))
+            permissions |= 1 << 5
+        elif call in os_ops and len(args) == 3:
+            instructions.append(os_call(os_ops[call], *args))
+        else:
+            raise ValueError(f"unsupported built-in SDK call in {path.name}: {line}")
+    return app(name, version, icon, permissions, width, height, instructions, redraw_on_event)
 
 
 INK = 0x20242B
@@ -69,48 +153,8 @@ CARD = 0xFFFFFF
 ACCENT = 0x315FBD
 BACKGROUND = 0xF4F6FB
 
-APPS = {
-    "system_info.ath": app("System Info", "1.0.0", 0x32919E, 0, 640, 470, [
-        clear(BACKGROUND), panel(14, 12, 568, 46, 8, ACCENT), text(30, 30, CARD, "System Information"),
-        panel(14, 68, 568, 102, 8, CARD), os_call(7, 28, 82, INK),
-        panel(14, 178, 275, 82, 8, CARD), os_call(13, 28, 192, INK),
-        panel(299, 178, 283, 82, 8, CARD), os_call(15, 313, 192, INK),
-        panel(14, 268, 568, 92, 8, CARD), os_call(14, 28, 282, MUTED),
-        panel(14, 366, 568, 70, 8, CARD), text(28, 378, MUTED, "Network connection"), os_call(8, 28, 400, ACCENT),
-    ]),
-    "users.ath": app("Users", "1.0.0", 0x419D7B, 0, 640, 440, [
-        clear(BACKGROUND), panel(14, 12, 568, 46, 8, ACCENT), text(30, 30, CARD, "Users and account"),
-        panel(14, 68, 568, 132, 8, CARD), text(30, 84, MUTED, "Current local account"), os_call(15, 30, 112, INK),
-        panel(14, 210, 568, 78, 8, CARD), text(30, 226, MUTED, "Account management"),
-        text(30, 250, INK, "Create: useradd NAME    Switch: su NAME"),
-        text(30, 278, MUTED, "Account files are stored on the data disk."),
-    ]),
-    "network_status.ath": app("Network Status", "1.0.0", 0x358F9E, 0, 640, 440, [
-        clear(BACKGROUND), panel(14, 12, 568, 46, 8, ACCENT), text(30, 30, CARD, "Network Status"),
-        panel(14, 68, 568, 96, 8, CARD), text(30, 84, MUTED, "Ethernet connection"), os_call(8, 30, 112, INK),
-        panel(14, 174, 568, 100, 8, CARD), text(30, 190, MUTED, "Detected hardware"), os_call(14, 30, 218, INK),
-        panel(14, 284, 568, 72, 8, CARD), text(30, 300, MUTED, "System clock"), os_call(9, 30, 324, INK),
-    ], redraw_on_event=True),
-    "about.ath": app("About AetherOS", "1.0.0", 0x5C6BB0, 0, 640, 440, [
-        clear(BACKGROUND), panel(14, 12, 568, 46, 8, ACCENT), text(30, 30, CARD, "About AetherOS"),
-        panel(14, 68, 568, 210, 8, CARD), text(30, 88, INK, "AetherOS"),
-        text(30, 118, MUTED, "A 64-bit operating system written in Zig."),
-        text(30, 150, MUTED, "Native apps use the AetherLang .ath format."),
-        text(30, 182, MUTED, "UEFI boot, graphical desktop, and local storage."),
-        text(30, 214, MUTED, "Experimental software for learning and development."),
-        panel(14, 288, 568, 100, 8, CARD), os_call(7, 30, 300, ACCENT),
-    ]),
-    "settings.ath": app("Settings", "1.0.0", 0x69707C, 1 << 5, 640, 440, [
-        clear(BACKGROUND), panel(14, 12, 568, 46, 8, ACCENT), text(30, 30, CARD, "Personalization"),
-        panel(14, 68, 568, 112, 8, CARD), text(30, 84, MUTED, "Choose the desktop theme"),
-        button(1, 30, 112, 220, 48, 0xE2E2E2, "Light theme"),
-        button(2, 270, 112, 220, 48, 0x38383A, "Dark theme"),
-        theme_action(1, False), theme_action(2, True),
-        panel(14, 194, 568, 94, 8, CARD), text(30, 214, INK, "Wallpapers are preserved when themes change."),
-        text(30, 246, MUTED, "More settings will arrive in later SDK versions."),
-    ]),
-}
-
-for filename, binary in APPS.items():
-    (OUT / filename).write_bytes(binary)
-print(f"Rebuilt {len(APPS)} embedded AetherLang apps in {OUT}")
+SOURCE = Path(__file__).resolve().parents[1] / "apps" / "builtin_src"
+sources = sorted(SOURCE.glob("*.aeth"))
+for source in sources:
+    (OUT / f"{source.stem}.ath").write_bytes(compile_source(source))
+print(f"Compiled {len(sources)} AetherLang built-ins from {SOURCE} into {OUT}")

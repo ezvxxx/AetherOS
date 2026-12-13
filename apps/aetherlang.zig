@@ -15,7 +15,7 @@ pub const network_status_image = @embedFile("builtin/network_status.ath");
 pub const about_image = @embedFile("builtin/about.ath");
 pub const settings_image = @embedFile("builtin/settings.ath");
 pub const format_version: u8 = 2;
-pub const api_version: u8 = 1;
+pub const api_version: u8 = 2;
 pub const package_header_v2: usize = 57;
 pub const permission_fs_read: u32 = 1 << 0;
 pub const permission_fs_write: u32 = 1 << 1;
@@ -24,6 +24,7 @@ pub const permission_clipboard: u32 = 1 << 3;
 pub const permission_app_launch: u32 = 1 << 4;
 pub const permission_theme: u32 = 1 << 5;
 pub const permission_background: u32 = 1 << 6;
+pub const permission_fs_manage: u32 = permission_fs_write | permission_fs_read;
 pub const PackageInfo = struct {
     name: [32]u8 = @splat(0),
     name_len: u8 = 0,
@@ -32,7 +33,7 @@ pub const PackageInfo = struct {
     permissions: u32 = 0,
     window_width: u16 = 640,
     window_height: u16 = 440,
-    api: u8 = 1,
+    api: u8 = api_version,
     redraw_on_event: bool = false,
 };
 pub const RuntimeAction = union(enum) { none, launch: []const u8 };
@@ -63,6 +64,9 @@ const AppTask = struct {
     field_count: usize = 0,
     focused_field: ?u8 = null,
     paused: bool = false,
+    cwd: u32 = 2,
+    cwd_stack: [16]u32 = @splat(2),
+    cwd_depth: u8 = 0,
     timers: [max_task_timers]TaskTimer = @splat(.{}),
     timer_count: usize = 0,
 };
@@ -106,6 +110,10 @@ const Op = enum(u8) {
     click_file_delete = 23,
     click_field_write = 24,
     timer_notify = 25,
+    click_mkdir = 26,
+    click_rename = 27,
+    click_chdir = 28,
+    click_fields_write = 29,
 };
 
 const Widget = struct { id: u8 = 0, x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 };
@@ -453,6 +461,10 @@ fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, method, "writeOnClick")) return "click_file_write";
         if (std.mem.eql(u8, method, "deleteOnClick")) return "click_file_delete";
         if (std.mem.eql(u8, method, "writeInputOnClick")) return "click_field_write";
+        if (std.mem.eql(u8, method, "writeFieldsOnClick") or std.mem.eql(u8, method, "writeNamedInputOnClick")) return "click_fields_write";
+        if (std.mem.eql(u8, method, "makeDirectoryOnClick") or std.mem.eql(u8, method, "mkdirOnClick")) return "click_mkdir";
+        if (std.mem.eql(u8, method, "renameOnClick")) return "click_rename";
+        if (std.mem.eql(u8, method, "changeDirectoryOnClick") or std.mem.eql(u8, method, "cdOnClick")) return "click_chdir";
     } else if (std.mem.eql(u8, module, "graphics")) {
         if (std.mem.eql(u8, method, "clear")) return "clear";
         if (std.mem.eql(u8, method, "rect")) return "rect";
@@ -717,6 +729,56 @@ fn emitLine(raw_line: []const u8) bool {
         compile_required_permissions |= permission_fs_write;
         return true;
     }
+    if (std.mem.eql(u8, operation, "click_mkdir") or std.mem.eql(u8, operation, "click_chdir")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 2) return false;
+        const id = number(args[0], 255) orelse return false;
+        const name = stringValue(args[1]) orelse return false;
+        if (name.len == 0 or name.len > 63 or artifact_len + name.len + 3 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(if (std.mem.eql(u8, operation, "click_mkdir")) Op.click_mkdir else Op.click_chdir);
+        artifact[artifact_len + 1] = @intCast(id);
+        artifact[artifact_len + 2] = @intCast(name.len);
+        artifact_len += 3;
+        @memcpy(artifact[artifact_len..][0..name.len], name);
+        artifact_len += name.len;
+        compile_required_permissions |= if (std.mem.eql(u8, operation, "click_mkdir")) permission_fs_write else permission_fs_read;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "click_rename")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 3) return false;
+        const id = number(args[0], 255) orelse return false;
+        const old_name = stringValue(args[1]) orelse return false;
+        const new_name = stringValue(args[2]) orelse return false;
+        if (old_name.len == 0 or old_name.len > 63 or new_name.len == 0 or new_name.len > 63 or artifact_len + old_name.len + new_name.len + 4 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.click_rename);
+        artifact[artifact_len + 1] = @intCast(id);
+        artifact[artifact_len + 2] = @intCast(old_name.len);
+        artifact_len += 3;
+        @memcpy(artifact[artifact_len..][0..old_name.len], old_name);
+        artifact_len += old_name.len;
+        artifact[artifact_len] = @intCast(new_name.len);
+        artifact_len += 1;
+        @memcpy(artifact[artifact_len..][0..new_name.len], new_name);
+        artifact_len += new_name.len;
+        compile_required_permissions |= permission_fs_write;
+        return true;
+    }
+    if (std.mem.eql(u8, operation, "click_fields_write")) {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 3) return false;
+        const button_id = number(args[0], 255) orelse return false;
+        const name_field_id = number(args[1], 255) orelse return false;
+        const content_field_id = number(args[2], 255) orelse return false;
+        if (name_field_id == content_field_id or artifact_len + 4 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(Op.click_fields_write);
+        artifact[artifact_len + 1] = @intCast(button_id);
+        artifact[artifact_len + 2] = @intCast(name_field_id);
+        artifact[artifact_len + 3] = @intCast(content_field_id);
+        artifact_len += 4;
+        compile_required_permissions |= permission_fs_write;
+        return true;
+    }
     if (std.mem.eql(u8, operation, "memory_info")) return emitSystemCall(line, method, .memory_info, &args);
     if (std.mem.eql(u8, operation, "device_info")) return emitSystemCall(line, method, .device_info, &args);
     if (std.mem.eql(u8, operation, "account_info")) return emitSystemCall(line, method, .account_info, &args);
@@ -914,6 +976,21 @@ fn instructionEnd(image: []const u8, pos: usize, end: usize) ?usize {
             if (interval_ms < 1000 or interval_ms > 86_400_000 or length == 0 or length > 120) return null;
             break :blk 5 + length;
         },
+        26, 28 => blk: {
+            if (body + 2 > end) return null;
+            const length: usize = image[body + 1];
+            if (length == 0 or length > 63) return null;
+            break :blk 2 + length;
+        },
+        27 => blk: {
+            if (body + 3 > end) return null;
+            const old_len: usize = image[body + 1];
+            if (old_len == 0 or old_len > 63 or body + 2 + old_len >= end) return null;
+            const new_len: usize = image[body + 2 + old_len];
+            if (new_len == 0 or new_len > 63) return null;
+            break :blk 3 + old_len + new_len;
+        },
+        29 => 3,
         else => return null,
     };
     if (body + body_size > end) return null;
@@ -933,7 +1010,7 @@ fn imageLayout(image: []const u8) ?ImageLayout {
         const code_length = get16(image, 4);
         instruction_count = image[6];
         const name_len: usize = image[7];
-        if (name_len == 0 or name_len > package.name.len or image[55] != api_version or image[56] > 1) return null;
+        if (name_len == 0 or name_len > package.name.len or image[55] == 0 or image[55] > api_version or image[56] > 1) return null;
         package.name_len = @intCast(name_len);
         @memcpy(package.name[0..name_len], image[8 .. 8 + name_len]);
         @memcpy(&package.version, image[40..43]);
@@ -958,10 +1035,12 @@ fn imageLayout(image: []const u8) ?ImageLayout {
         if (op == 10 or op == 11) required_permissions |= permission_fs_read;
         if (op == 17) required_permissions |= permission_notify;
         if (op == 18) required_permissions |= permission_app_launch;
-        if (op == 19 or op == 23 or op == 24) required_permissions |= permission_fs_write;
+        if (op == 19 or op == 23 or op == 24 or op == 26 or op == 27 or op == 29) required_permissions |= permission_fs_write;
+        if (op == 28) required_permissions |= permission_fs_read;
         if (op == 21) required_permissions |= permission_clipboard;
         if (op == 22) required_permissions |= permission_theme;
         if (op == 25) required_permissions |= permission_background | permission_notify;
+        if (image[3] == 1 and op >= @intFromEnum(Op.click_mkdir)) return null;
         pos = instructionEnd(image, pos, code_end) orelse return null;
     }
     if (pos != code_end) return null;
@@ -999,6 +1078,8 @@ pub fn startTask(name: []const u8, image: []const u8) ?u32 {
     next_task_pid +%= 1;
     if (next_task_pid < 1000) next_task_pid = 1000;
     var task = AppTask{ .active = true, .pid = pid, .package = layout.package, .artifact_len = image.len };
+    task.cwd = state.fs_current_directory;
+    task.cwd_stack[0] = task.cwd;
     if (task.package.name_len == 0) {
         task.package.name_len = @intCast(@min(name.len, task.package.name.len));
         @memcpy(task.package.name[0..task.package.name_len], name[0..task.package.name_len]);
@@ -1097,7 +1178,11 @@ pub fn drawTask(pid: u32, x: u64, y: u64, width: u64, height: u64) bool {
         }
         task.button_count = 0;
         task.field_count = 0;
+        const saved_directory = state.fs_current_directory;
+        state.fs_current_directory = task.cwd;
         drawPreview(x, y, width, height);
+        task.cwd = state.fs_current_directory;
+        state.fs_current_directory = saved_directory;
         return true;
     };
     return false;
@@ -1197,13 +1282,13 @@ fn dispatchButton(task: *AppTask, id: u8) RuntimeAction {
                 const length_pos = body + 2 + name_len;
                 const data_len: usize = get16(&task.artifact, length_pos);
                 const data = task.artifact[length_pos + 2 .. length_pos + 2 + data_len];
-                if (state.fs_mounted and validLeafName(name) and fat32.writeFileAt(state.fs_current_directory, name, data)) notifications.show("File saved") else notifications.show("Could not create file");
+                if (state.fs_mounted and validLeafName(name) and fat32.writeFileAt(task.cwd, name, data)) notifications.show("File saved") else notifications.show("Could not create file");
             }
         } else if (op == @intFromEnum(Op.click_file_delete) and task.artifact[body] == id) {
             if (hasPermission(task, permission_fs_write)) {
                 const name_len: usize = task.artifact[body + 1];
                 const name = task.artifact[body + 2 .. body + 2 + name_len];
-                if (state.fs_mounted and validLeafName(name) and fat32.deleteEntryAt(state.fs_current_directory, name)) notifications.show("File deleted") else notifications.show("Could not delete file");
+                if (state.fs_mounted and validLeafName(name) and fat32.deleteEntryAt(task.cwd, name)) notifications.show("File deleted") else notifications.show("Could not delete file");
             }
         } else if (op == @intFromEnum(Op.click_field_write) and task.artifact[body] == id) {
             if (hasPermission(task, permission_fs_write)) {
@@ -1211,9 +1296,55 @@ fn dispatchButton(task: *AppTask, id: u8) RuntimeAction {
                 const name_len: usize = task.artifact[body + 2];
                 const name = task.artifact[body + 3 .. body + 3 + name_len];
                 for (task.fields) |field| if (field.active and field.id == field_id) {
-                    if (state.fs_mounted and validLeafName(name) and fat32.writeFileAt(state.fs_current_directory, name, field.value[0..field.value_len])) notifications.show("File saved") else notifications.show("Could not save file");
+                    if (state.fs_mounted and validLeafName(name) and fat32.writeFileAt(task.cwd, name, field.value[0..field.value_len])) notifications.show("File saved") else notifications.show("Could not save file");
                     break;
                 };
+            }
+        } else if (op == @intFromEnum(Op.click_mkdir) and task.artifact[body] == id) {
+            const name_len: usize = task.artifact[body + 1];
+            const name = task.artifact[body + 2 .. body + 2 + name_len];
+            if (hasPermission(task, permission_fs_write)) {
+                if (state.fs_mounted and validLeafName(name) and fat32.makeDirectory(task.cwd, name)) notifications.show("Folder created") else notifications.show("Could not create folder");
+            }
+        } else if (op == @intFromEnum(Op.click_rename) and task.artifact[body] == id) {
+            const old_len: usize = task.artifact[body + 1];
+            const old_name = task.artifact[body + 2 .. body + 2 + old_len];
+            const new_len_pos = body + 2 + old_len;
+            const new_len: usize = task.artifact[new_len_pos];
+            const new_name = task.artifact[new_len_pos + 1 .. new_len_pos + 1 + new_len];
+            if (hasPermission(task, permission_fs_write)) {
+                if (state.fs_mounted and validLeafName(old_name) and validLeafName(new_name) and fat32.renameAt(task.cwd, old_name, new_name)) notifications.show("Entry renamed") else notifications.show("Could not rename entry");
+            }
+        } else if (op == @intFromEnum(Op.click_chdir) and task.artifact[body] == id) {
+            const name_len: usize = task.artifact[body + 1];
+            const name = task.artifact[body + 2 .. body + 2 + name_len];
+            if (hasPermission(task, permission_fs_read)) {
+                if (std.mem.eql(u8, name, "..")) {
+                    if (task.cwd_depth != 0) {
+                        task.cwd_depth -= 1;
+                        task.cwd = task.cwd_stack[task.cwd_depth];
+                    }
+                } else if (state.fs_mounted and validLeafName(name)) {
+                    if (fat32.changeDirectory(task.cwd, name)) |next| {
+                        if (@as(usize, task.cwd_depth) < task.cwd_stack.len - 1) {
+                            task.cwd_stack[task.cwd_depth] = task.cwd;
+                            task.cwd_depth += 1;
+                            task.cwd = next;
+                        } else notifications.show("Directory nesting limit reached");
+                    } else notifications.show("Directory not found");
+                }
+            }
+        } else if (op == @intFromEnum(Op.click_fields_write) and task.artifact[body] == id) {
+            const name_field_id = task.artifact[body + 1];
+            const content_field_id = task.artifact[body + 2];
+            var filename: ?[]const u8 = null;
+            var contents: ?[]const u8 = null;
+            for (task.fields) |field| if (field.active) {
+                if (field.id == name_field_id) filename = field.value[0..field.value_len];
+                if (field.id == content_field_id) contents = field.value[0..field.value_len];
+            };
+            if (hasPermission(task, permission_fs_write)) {
+                if (state.fs_mounted and filename != null and contents != null and validLeafName(filename.?) and fat32.writeFileAt(task.cwd, filename.?, contents.?)) notifications.show("File saved") else notifications.show("Enter a valid name and text");
             }
         }
         pos = next;

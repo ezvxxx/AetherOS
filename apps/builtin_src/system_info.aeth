@@ -1,0 +1,23 @@
+app "System Info"
+version "1.0.0"
+icon 0x32919e
+window 640 470
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.roundedPanel(14, 12, 568, 46, 8, 0x315fbd);
+ui.label(30, 30, 0xffffff, "System Information");
+ui.roundedPanel(14, 68, 568, 102, 8, 0xffffff);
+os.info(28, 82, 0x20242b);
+ui.roundedPanel(14, 178, 275, 82, 8, 0xffffff);
+os.memory(28, 192, 0x20242b);
+ui.roundedPanel(299, 178, 283, 82, 8, 0xffffff);
+os.account(313, 192, 0x20242b);
+ui.roundedPanel(14, 268, 568, 92, 8, 0xffffff);
+os.devices(28, 282, 0x596273);
+ui.roundedPanel(14, 366, 568, 70, 8, 0xffffff);
+ui.label(28, 378, 0x596273, "Network connection");
+os.network(28, 400, 0x315fbd);

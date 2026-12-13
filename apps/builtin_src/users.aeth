@@ -1,0 +1,19 @@
+app "Users"
+version "1.0.0"
+icon 0x419d7b
+window 640 440
+
+const ui = @import("ui");
+const os = @import("os");
+const gfx = @import("graphics");
+
+gfx.clear(0xf4f6fb);
+ui.roundedPanel(14, 12, 568, 46, 8, 0x315fbd);
+ui.label(30, 30, 0xffffff, "Users and account");
+ui.roundedPanel(14, 68, 568, 132, 8, 0xffffff);
+ui.label(30, 84, 0x596273, "Current local account");
+os.account(30, 112, 0x20242b);
+ui.roundedPanel(14, 210, 568, 78, 8, 0xffffff);
+ui.label(30, 226, 0x596273, "Account management");
+ui.label(30, 250, 0x20242b, "Create: useradd NAME    Switch: su NAME");
+ui.label(30, 278, 0x596273, "Account files are stored on the data disk.");
