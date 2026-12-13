@@ -228,6 +228,11 @@ fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const 
         }
         const writable = (flags & 2) != 0;
         const executable = (flags & 1) != 0;
+        // Keep user mappings W^X: executable pages cannot also be writable.
+        if (writable and executable) {
+            cleanupProcess(process);
+            return false;
+        }
         if (process.region_count >= max_elf_segments) {
             cleanupProcess(process);
             return false;

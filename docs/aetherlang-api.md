@@ -2,7 +2,7 @@
 
 AetherLang source files use `.aeth`. **AetherLang Studio** compiles them into portable `.ath` packages. The kernel validates each package before starting it, assigns a PID, enforces declared permissions, and renders it in a managed window. The runtime is bounded: a package is limited to 4 KiB of bytecode, 16 clickable widgets, 8 text fields, 4 background timers, and 8 concurrent app tasks.
 
-The current compiler emits SDK API **2** packages. The runtime continues to load API 1 packages. Built-in System Info, Users, Network Status, About, and Settings are authored as `.aeth` in `apps/builtin_src/`, then compiled to `.ath` and embedded in the kernel. Regenerate their images with `python tools/build_builtin_apps.py`.
+The current compiler emits SDK API **3** packages. The runtime continues to load API 1 and 2 packages. Built-in System Info, Users, Network Status, About, and Settings are authored as `.aeth` in `apps/builtin_src/`, then compiled to `.ath` and embedded in the kernel. Regenerate their images with `python tools/build_builtin_apps.py`.
 
 ## Minimal app
 
@@ -39,7 +39,29 @@ Open **AetherLang Studio**, edit a `.aeth` source file, and select **Build**. Th
 | `background true` / `background false` | Request or revoke background timer execution |
 | `redraw on_event` / `redraw always` | Package redraw hint |
 
-`const` values support integer literals and quoted strings, optionally with a type annotation. Imports support the built-in modules below and `.alib` constant libraries in the current directory. The syntax resembles Zig, but this is a small line-oriented app language: arbitrary Zig expressions, general-purpose functions, conditionals, loops, heap access, and pointers are not implemented.
+`const` values support integer literals and quoted strings, optionally with a type annotation. Imports support the built-in modules below and `.alib` constant libraries in the current directory. API 3 adds bounded mutable `u8`, `u16`, `u32`, and `bool` state, comparisons against integer constants, and static `repeat` blocks expanded at compile time (1–32 iterations, nesting up to four levels). It remains a small line-oriented language: arbitrary Zig expressions, general-purpose functions, dynamic loops, heap access, and pointers are not implemented.
+
+### App state and events (API 3)
+
+Each `.ath` task has its own 16-slot state array. State handlers only update that task's state; they cannot read or write another task's memory. State updates trigger a redraw of the app window.
+
+```zig
+const state = @import("state");
+
+var clicks: u32 = 0;
+state.number(24, 96, 0x20242b, clicks);
+state.addOnClick(1, clicks, 1);
+state.addOnKey(0x39, 0xff, 0x10, 0, clicks, 1); // Space down
+state.addEvery(1000, clicks, 1);
+
+if clicks == 5 {
+    ui.label(24, 128, 0x315fbd, "Five events received");
+}
+```
+
+`state.number(x, y, color, variable)` draws a state value. `setOnClick(buttonId, variable, value)` and `addOnClick(...)` handle button clicks. `setOnKey(scan, scanMask, flagMask, flagValue, variable, value)` and `addOnKey(...)` match PS/2 set-1 scan codes and event flags. Flag bits are Shift `1`, Ctrl `2`, Alt `4`, extended `8`, key released `16`, Caps Lock `32`, and Num Lock `64`. Use flag mask `16` and value `0` for key-down only. Desktop-reserved shortcuts (such as Alt+Tab) are handled by the OS first. `addEvery(milliseconds, variable, delta)` adds to state on a bounded background timer and requires `background true`.
+
+`if variable == integer { ... }` and `if variable != integer { ... }` conditionally draw the body. `repeat count { ... }` unrolls at compile time and is limited to 32 repetitions. These are intentionally bounded controls, not a general-purpose scripting VM.
 
 ## Built-in modules
 
@@ -117,4 +139,6 @@ See [`examples/aetherlang/file_workspace.aeth`](../examples/aetherlang/file_work
 
 ## Current platform boundary
 
-The SDK exposes safe drawing, basic inputs, notifications, clipboard/theme actions, timers, system information, and filesystem operations. Browser rendering/networking, image and media decoding, archive compression, text-editor behavior, and device drivers still have substantial kernel-side implementations in Zig. This release does **not** claim those native applications have been ported to AetherLang. Porting them requires SDK services for long-running I/O, richer event/state handling, and the corresponding native backends; the `.ath` sandbox intentionally does not expose arbitrary hardware or memory access.
+The `.ath` sandbox is a bounded bytecode task model with per-task state, permissions, filesystem working directories, and event handlers; it is not a separate hardware address space. Native static ELF programs run separately in ring 3 with their own page tables, supervisor-only kernel mappings, per-segment page permissions, and a W^X rule (writable executable segments are rejected). User faults terminate the process and return control to the kernel. The ELF runner is currently synchronous and cooperative, not a preemptive general process manager. Both models intentionally withhold arbitrary hardware access from apps.
+
+Browser rendering/networking, image and media decoding, archive compression, text-editor behavior, and device drivers still have substantial kernel-side implementations in Zig; those native applications have not been ported to AetherLang.

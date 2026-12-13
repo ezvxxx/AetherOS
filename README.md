@@ -34,7 +34,7 @@ AetherOS is an experimental x86-64 operating system with its own UEFI loader, a 
 - Visual lock screen (password authentication is not implemented)
 - Ethernet networking and an HTML/CSS browser
 - AetherLang Studio for building `.ath` apps
-- AetherLang SDK API 2 adds per-app filesystem navigation, directory creation, rename, and named text-file saves
+- AetherLang SDK API 3 adds per-task mutable state, mouse/keyboard/timer event handlers, bounded conditionals and repeat blocks, plus per-app filesystem navigation and file operations
 - Built-in Settings, System Info, Users, Network Status, and About apps are authored in `.aeth`, compiled to `.ath`, and embedded in the OS
 - Basic `.sh` scripts with comments and sequential built-in commands
 
@@ -114,7 +114,7 @@ mount usb
 run hello.elf
 ```
 
-The first ELF loader accepts static x86-64 `ET_EXEC` files up to 1 MiB, with loadable segments linked at `0x8000000000`. Programs run in ring 3 with separate address spaces and RX/RW page permissions. The initial `int 0x80` ABI provides `write`, `yield`, `exit`, `get_pid`, and `uptime_ticks`. Dynamic linking, libc, arguments, GUI calls, and preemptive multitasking are not implemented yet; programs must exit or yield cooperatively.
+The first ELF loader accepts static x86-64 `ET_EXEC` files up to 1 MiB, with loadable segments linked at `0x8000000000`. Programs run in ring 3 with separate address spaces and W^X page permissions; writable executable segments are rejected. The initial `int 0x80` ABI provides `write`, `yield`, `exit`, `get_pid`, and `uptime_ticks`. Dynamic linking, libc, arguments, GUI calls, and preemptive multitasking are not implemented yet; programs must exit or yield cooperatively. `.ath` apps use a separate bounded bytecode sandbox with per-task state, not individual page tables.
 
 ## Project status
 

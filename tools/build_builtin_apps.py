@@ -55,7 +55,7 @@ def app(name, version, icon, permissions, width, height, instructions, redraw_on
     header[47:51] = u32(permissions)
     header[51:53] = u16(width)
     header[53:55] = u16(height)
-    header[55] = 2  # AetherLang SDK API version
+    header[55] = 3  # AetherLang SDK API version
     header[56] = int(redraw_on_event)
     return bytes(header) + code
 

@@ -130,6 +130,21 @@ pub fn keyAscii(code: u8, shifted: bool, num_lock: bool) u8 {
     };
 }
 
+fn dispatchAetherKeyEvent(code: u8, extended: bool, released: bool) bool {
+    if (s.screen_locked or s.active_window < 0) return false;
+    const active = s.windows[@intCast(s.active_window)];
+    if (active.app != .aether_runtime or active.task_id == 0) return false;
+    var flags: u8 = 0;
+    if (s.keyboard_shift_mask != 0) flags |= aetherlang.key_shift;
+    if (s.keyboard_ctrl_mask != 0) flags |= aetherlang.key_ctrl;
+    if (s.keyboard_alt_mask != 0) flags |= aetherlang.key_alt;
+    if (extended) flags |= aetherlang.key_extended;
+    if (released) flags |= aetherlang.key_released;
+    if (s.keyboard_caps) flags |= aetherlang.key_caps_lock;
+    if (s.keyboard_num) flags |= aetherlang.key_num_lock;
+    return aetherlang.dispatchKeyEvent(active.task_id, code, flags);
+}
+
 pub fn bytesEqual(left: []const u8, right: []const u8) bool {
     if (left.len != right.len) return false;
     for (left, right) |a, b| if (a != b) return false;
@@ -665,36 +680,43 @@ pub fn pollKeyboard() bool {
 
         if (!extended and code == 0x2a) {
             s.keyboard_shift_mask = if (released) s.keyboard_shift_mask & ~@as(u8, 1) else s.keyboard_shift_mask | 1;
+            if (dispatchAetherKeyEvent(code, extended, released)) changed = true;
             continue;
         }
         if (!extended and code == 0x36) {
             s.keyboard_shift_mask = if (released) s.keyboard_shift_mask & ~@as(u8, 2) else s.keyboard_shift_mask | 2;
+            if (dispatchAetherKeyEvent(code, extended, released)) changed = true;
             continue;
         }
         if (code == 0x1d) {
             s.keyboard_ctrl_mask = if (released) s.keyboard_ctrl_mask & ~@as(u8, if (extended) 2 else 1) else s.keyboard_ctrl_mask | @as(u8, if (extended) 2 else 1);
+            if (dispatchAetherKeyEvent(code, extended, released)) changed = true;
             continue;
         }
         if (code == 0x38) {
             s.keyboard_alt_mask = if (released) s.keyboard_alt_mask & ~@as(u8, if (extended) 2 else 1) else s.keyboard_alt_mask | @as(u8, if (extended) 2 else 1);
             if (released and s.keyboard_alt_mask == 0) desktop.commitTaskSwitcher();
+            if (dispatchAetherKeyEvent(code, extended, released)) changed = true;
             continue;
         }
         if (!extended and code == 0x3a and !released) {
             s.keyboard_caps = !s.keyboard_caps;
             changed = true;
+            if (dispatchAetherKeyEvent(code, extended, false)) changed = true;
             active_window_only_update = false;
             continue;
         }
         if (!extended and code == 0x45 and !released) {
             s.keyboard_num = !s.keyboard_num;
             changed = true;
+            if (dispatchAetherKeyEvent(code, extended, false)) changed = true;
             active_window_only_update = false;
             continue;
         }
         if (!extended and code == 0x46 and !released) {
             s.keyboard_scroll_lock = !s.keyboard_scroll_lock;
             changed = true;
+            if (dispatchAetherKeyEvent(code, extended, false)) changed = true;
             active_window_only_update = false;
             continue;
         }
@@ -715,7 +737,10 @@ pub fn pollKeyboard() bool {
             active_window_only_update = false;
             continue;
         }
-        if (released) continue;
+        if (released) {
+            if (dispatchAetherKeyEvent(code, extended, true)) changed = true;
+            continue;
+        }
 
         if (s.screen_locked) {
             if (!extended and code == 0x1c) {
@@ -846,15 +871,21 @@ pub fn pollKeyboard() bool {
                 continue;
             }
         }
-        if (!ctrl and !alt and !s.start_menu_open and s.active_window >= 0) {
+        if (!s.start_menu_open and s.active_window >= 0) {
             const active = s.windows[@intCast(s.active_window)];
             if (active.app == .aether_runtime and active.task_id != 0) {
-                const is_letter = (code >= 0x10 and code <= 0x19) or (code >= 0x1e and code <= 0x26) or (code >= 0x2c and code <= 0x32);
-                const ascii = keyAscii(code, if (is_letter) shift != s.keyboard_caps else shift, s.keyboard_num);
-                if (aetherlang.dispatchKey(active.task_id, ascii, code)) {
+                if (dispatchAetherKeyEvent(code, extended, false)) {
                     changed = true;
                     active_window_only_update = true;
-                    continue;
+                }
+                if (!ctrl and !alt) {
+                    const is_letter = (code >= 0x10 and code <= 0x19) or (code >= 0x1e and code <= 0x26) or (code >= 0x2c and code <= 0x32);
+                    const ascii = keyAscii(code, if (is_letter) shift != s.keyboard_caps else shift, s.keyboard_num);
+                    if (aetherlang.dispatchKey(active.task_id, ascii, code)) {
+                        changed = true;
+                        active_window_only_update = true;
+                        continue;
+                    }
                 }
             }
         }
