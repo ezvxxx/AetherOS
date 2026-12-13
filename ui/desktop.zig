@@ -24,6 +24,7 @@ const brand = @import("../graphics/brand.zig");
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
 const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about };
+const finder_enabled = false;
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
@@ -1689,11 +1690,11 @@ pub fn handleMousePress(x: u64, y: u64) void {
         return;
     }
     if (renaming_file) return;
-    if (y < 28) {
+    if (finder_enabled and y < 28) {
         handleTopBarClick(x);
         return;
     }
-    if (top_menu != .none) {
+    if (finder_enabled and top_menu != .none) {
         const items = topMenuItems(top_menu);
         const popup_x = topMenuX(top_menu);
         const popup_y: u64 = 28;
@@ -2747,7 +2748,7 @@ pub fn drawDesktop() void {
     }
     for (order) |index| drawWindow(index);
 
-    drawTopBar();
+    if (finder_enabled) drawTopBar();
     drawDesktopMenu();
     drawTaskSwitcher();
 
