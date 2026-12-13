@@ -19,7 +19,7 @@ extern fn aether_ap_spurious() callconv(.c) void;
 fn gate(address: usize) Gate {
     return .{ .low = @truncate(address), .mid = @truncate(address >> 16), .high = @truncate(address >> 32) };
 }
-const Job = struct { state: u32 = 0, destination: usize = 0, source: usize = 0, length: usize = 0 };
+const Job = struct { state: u32 = 0, destination: usize = 0, source: usize = 0, length: usize = 0, callback: ?*const fn (usize) void = null, argument: usize = 0 };
 fn reg(offset: u64) *volatile u32 {
     return @ptrFromInt(lapic + offset);
 }
@@ -47,9 +47,13 @@ fn entry(index: usize) callconv(.c) noreturn {
         asm volatile ("cli");
         if (@atomicLoad(u32, &jobs[index].state, .acquire) == 1) {
             const job = &jobs[index];
-            const dst: [*]u8 = @ptrFromInt(job.destination);
-            const src: [*]const u8 = @ptrFromInt(job.source);
-            @memcpy(dst[0..job.length], src[0..job.length]);
+            if (job.callback) |callback| {
+                callback(job.argument);
+            } else {
+                const dst: [*]u8 = @ptrFromInt(job.destination);
+                const src: [*]const u8 = @ptrFromInt(job.source);
+                @memcpy(dst[0..job.length], src[0..job.length]);
+            }
             @atomicStore(u32, &job.state, 0, .release);
         } else asm volatile ("sti; hlt" ::: .{ .memory = true });
     }
@@ -128,6 +132,7 @@ pub fn copy(destination: []u8, source: []const u8) void {
     }
     const chunk = source.len / count;
     for (1..count) |i| {
+        jobs[i].callback = null;
         jobs[i].destination = @intFromPtr(destination.ptr) + i * chunk;
         jobs[i].source = @intFromPtr(source.ptr) + i * chunk;
         jobs[i].length = if (i == count - 1) source.len - i * chunk else chunk;
@@ -137,5 +142,26 @@ pub fn copy(destination: []u8, source: []const u8) void {
     @memcpy(destination[0..chunk], source[0..chunk]);
     for (1..count) |i| {
         while (@atomicLoad(u32, &jobs[i].state, .acquire) != 0) asm volatile ("pause");
+    }
+}
+
+/// Run independent, bounded kernel jobs on secondary CPUs and join before
+/// returning. Callbacks must touch only their own task data and must not call
+/// the filesystem, UI, allocator, or shared device drivers.
+pub fn runIndependent(length: usize, callback: *const fn (usize) void) void {
+    var next: usize = 0;
+    while (next < length) {
+        const batch_size = @min(length - next, count);
+        for (1..batch_size) |i| {
+            jobs[i].argument = next + i;
+            jobs[i].callback = callback;
+            @atomicStore(u32, &jobs[i].state, 1, .release);
+            _ = ipi(apic_ids[i], 0xf1);
+        }
+        callback(next);
+        for (1..batch_size) |i| {
+            while (@atomicLoad(u32, &jobs[i].state, .acquire) != 0) asm volatile ("pause");
+        }
+        next += batch_size;
     }
 }

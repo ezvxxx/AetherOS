@@ -6,6 +6,7 @@ const state = @import("../system/state.zig");
 const fat32 = @import("../fs/storage.zig");
 const pmm = @import("../memory/pmm.zig");
 const notifications = @import("../system/notifications.zig");
+const smp = @import("../arch/smp.zig");
 const usb = @import("../drivers/usb.zig");
 const wifi = @import("../drivers/wifi.zig");
 
@@ -98,6 +99,8 @@ const AppTask = struct {
     timer_count: usize = 0,
 };
 var app_tasks: [task_capacity]AppTask = @splat(.{});
+var background_tick: u64 = 0;
+var background_fired: [task_capacity][max_task_timers]bool = @splat(@splat(false));
 var next_task_pid: u32 = 1000;
 var active_task_pid: ?u32 = null;
 var file_cache: [1024]u8 = @splat(0);
@@ -1668,22 +1671,33 @@ pub fn setTaskPaused(pid: u32, paused: bool) bool {
 
 /// Run bounded periodic notifications for active background tasks.
 pub fn pollBackgroundTasks() bool {
-    const now = state.uptime();
+    var has_timers = false;
+    for (app_tasks) |task| if (task.active and !task.paused and task.timer_count != 0) { has_timers = true; break; };
+    if (!has_timers) return false;
+    background_tick = state.uptime();
+    background_fired = @splat(@splat(false));
+    smp.runIndependent(app_tasks.len, updateBackgroundTask);
     var fired = false;
-    for (&app_tasks) |*task| {
-        if (!task.active or task.paused or task.timer_count == 0) continue;
-        for (task.timers[0..task.timer_count]) |*timer| {
-            if (!timer.active or now < timer.next_tick) continue;
-            timer.next_tick = now + timer.interval_ticks;
-            if (timer.kind == .notify) {
-                notifications.show(timer.message[0..timer.message_len]);
-            } else if (timer.state_slot < task.variables.len) {
-                task.variables[timer.state_slot] +|= timer.state_delta;
-            }
+    for (&app_tasks, 0..) |*task, task_index| {
+        for (task.timers[0..task.timer_count], 0..) |*timer, timer_index| {
+            if (!background_fired[task_index][timer_index]) continue;
+            if (timer.kind == .notify) notifications.show(timer.message[0..timer.message_len]);
             fired = true;
         }
     }
     return fired;
+}
+
+fn updateBackgroundTask(task_index: usize) void {
+    const task = &app_tasks[task_index];
+    if (!task.active or task.paused or task.timer_count == 0) return;
+    for (task.timers[0..task.timer_count], 0..) |*timer, timer_index| {
+        if (!timer.active or background_tick < timer.next_tick) continue;
+        timer.next_tick = background_tick + timer.interval_ticks;
+        if (timer.kind == .add_state and timer.state_slot < task.variables.len)
+            task.variables[timer.state_slot] +|= timer.state_delta;
+        background_fired[task_index][timer_index] = true;
+    }
 }
 
 pub fn drawTask(pid: u32, x: u64, y: u64, width: u64, height: u64) bool {

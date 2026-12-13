@@ -14,6 +14,8 @@ var backing: [32 * 1024 * 1024]u8 align(4096) = undefined;
 var common: u64 = 0;
 var notify: u64 = 0;
 var active = false;
+var virgl_feature = false;
+var context_ready = false;
 var submitted: u16 = 0;
 var completed: u16 = 0;
 var fence: u64 = 0;
@@ -90,10 +92,12 @@ pub fn init() bool {
         asm volatile ("pause");
     } else return false;
     ptr(u8, common + 20).* = 3;
+    ptr(u32, common).* = 0;
+    virgl_feature = (ptr(u32, common + 4).* & 1) != 0;
     ptr(u32, common).* = 1;
     if ((ptr(u32, common + 4).* & 1) == 0) return false;
     ptr(u32, common + 8).* = 0;
-    ptr(u32, common + 12).* = 0;
+    ptr(u32, common + 12).* = if (virgl_feature) 1 else 0;
     ptr(u32, common + 8).* = 1;
     ptr(u32, common + 12).* = 1;
     ptr(u8, common + 20).* = 11;
@@ -147,6 +151,15 @@ pub fn init() bool {
     s.fb.address = @ptrCast(&backing);
     active = true;
     flush(0, 0, s.fb.width, s.fb.height);
+    if (virgl_feature) {
+        @memset(&request, 0);
+        request[4] = 1; // 3D context ID.
+        request[6] = 8; // Debug name length.
+        const name: [*]u8 = @ptrCast(&request);
+        @memcpy(name[32..40], "AetherOS");
+        context_ready = command(0x200, 96, 0x1100);
+        trace(if (context_ready) "virtio-gpu: VirGL context created" else "virtio-gpu: VirGL context creation failed");
+    }
     trace("virtio-gpu: 2D scanout active");
     return active;
 }
@@ -183,3 +196,4 @@ pub fn flush(x: u64, y: u64, width: u64, height: u64) void {
 pub fn isActive() bool {
     return active;
 }
+pub fn hasVirglContext() bool { return context_ready; }
