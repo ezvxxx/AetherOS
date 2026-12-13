@@ -25,6 +25,8 @@ const search = @import("../apps/search.zig");
 const brand = @import("../graphics/brand.zig");
 
 pub var start_search: [40]u8 = @splat(0);
+var window_layer: ?[*]u32 = null;
+var animation_tick: u64 = 0;
 pub var start_search_len: usize = 0;
 const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about };
 
@@ -1079,6 +1081,7 @@ pub fn launchApp(app: s.App) void {
         .w = window_w,
         .h = window_h,
         .open = true,
+        .opacity = 24,
         .minimized = false,
         .maximized = false,
     };
@@ -1296,6 +1299,7 @@ fn openAetherTaskWindow(pid: u32) bool {
             .w = window_w,
             .h = window_h,
             .open = true,
+            .opacity = 24,
         };
         s.active_window = @intCast(index);
         s.start_menu_open = false;
@@ -1330,11 +1334,32 @@ pub fn closeActiveWindow() void {
 
 fn closeWindow(index: usize) void {
     if (index >= s.windows.len) return;
-    const task_id = s.windows[index].task_id;
-    if (task_id != 0) _ = aetherlang.terminateTask(task_id);
-    s.windows[index].open = false;
-    s.windows[index].minimized = false;
-    s.windows[index].task_id = 0;
+    if (s.windows[index].open) s.windows[index].closing = true;
+}
+
+pub fn updateAnimations() bool {
+    const now = s.uptime();
+    if (now == animation_tick) return false;
+    animation_tick = now;
+    var changed = false;
+    for (&s.windows) |*win| {
+        if (!win.open) continue;
+        if (win.closing) {
+            win.opacity -|= 32;
+            changed = true;
+            if (win.opacity == 0) {
+                if (win.task_id != 0) _ = aetherlang.terminateTask(win.task_id);
+                win.open = false;
+                win.minimized = false;
+                win.task_id = 0;
+                win.closing = false;
+            }
+        } else if (!win.minimized and win.opacity < 248) {
+            win.opacity = @min(@as(u8, 248), win.opacity +| 32);
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 pub fn minimizeActiveWindow() void {
@@ -2621,6 +2646,47 @@ pub fn drawActiveWindow() ?usize {
     return index;
 }
 
+fn drawLayeredWindow(index: usize) void {
+    const win = s.windows[index];
+    if (!win.open or win.minimized) return;
+    if (window_layer == null) {
+        const bytes = s.fb.pitch * s.fb.height;
+        if (bytes != 0 and bytes <= 128 * 1024 * 1024) {
+            const memory = vm.allocatePages(@intCast((bytes + 4095) / 4096));
+            if (memory) |allocated| window_layer = @ptrCast(@alignCast(allocated));
+        }
+    }
+    const layer = window_layer orelse { drawWindow(index); return; };
+    const left: usize = @intCast(@min(win.x, s.fb.width));
+    const top: usize = @intCast(@min(win.y, s.fb.height));
+    const right: usize = @intCast(@min(win.x +| win.w, s.fb.width));
+    const bottom: usize = @intCast(@min(win.y +| win.h, s.fb.height));
+    const stride: usize = @intCast(s.fb.pitch / 4);
+    for (top..bottom) |y| @memset(layer[y * stride + left .. y * stride + right], 0x01000000);
+    const destination = s.pixels;
+    s.pixels = layer;
+    drawWindow(index);
+    s.pixels = destination;
+    for (top..bottom) |y| {
+        for (left..right) |x| {
+            const offset = y * stride + x;
+            const source = layer[offset];
+            if (source == 0x01000000) continue;
+            const background = destination[offset];
+            const opacity: u32 = win.opacity;
+            const inverse = 255 - opacity;
+            var blended: u32 = 0;
+            inline for (0..3) |channel| {
+                const shift: u5 = @intCast(channel * 8);
+                const a = (source >> shift) & 255;
+                const b = (background >> shift) & 255;
+                blended |= ((a * opacity + b * inverse + 127) / 255) << shift;
+            }
+            destination[offset] = blended;
+        }
+    }
+}
+
 pub fn drawDesktop() void {
     if (s.screen_locked) {
         drawLockScreen();
@@ -2638,7 +2704,7 @@ pub fn drawDesktop() void {
         const a: usize = @intCast(s.active_window);
         for (0..s.windows.len) |offset| order[offset] = (a + 1 + offset) % s.windows.len;
     }
-    for (order) |index| drawWindow(index);
+    for (order) |index| drawLayeredWindow(index);
 
     drawDesktopMenu();
     drawTaskSwitcher();

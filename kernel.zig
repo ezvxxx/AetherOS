@@ -185,17 +185,9 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
         }
         if (state.windows[7].open and !state.windows[7].minimized and game.update()) redraw = true;
         if (state.windows[11].open and !state.windows[11].minimized and media_player.update()) redraw = true;
+        if (desktop.updateAnimations()) redraw = true;
         const clock_changed = rtc.updateClock();
-        if (keyboard_changed and !redraw and keyboard.active_window_only_update and canvas.hasBackbuffer()) {
-            if (desktop.drawActiveWindow()) |index| {
-                const win = state.windows[index];
-                canvas.presentRegion(win.x, win.y, win.w +| 5, win.h +| 6);
-            } else {
-                redraw = true;
-            }
-        } else if (keyboard_changed) {
-            redraw = true;
-        }
+        if (keyboard_changed) redraw = true;
         if (redraw) {
             if (frame_trace_pending) panic_handler.trace("ui: first frame draw start");
             if (is_first_frame and state.boot_splash_visible) brand.finishBootSplash();
