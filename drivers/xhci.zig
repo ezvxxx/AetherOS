@@ -31,7 +31,7 @@ var output_context: [ctx_words * 33]u32 align(64) = @splat(0);
 var ep0_ring: [trb_count]Trb align(64) = @splat(.{});
 var bulk_in_ring: [trb_count]Trb align(64) = @splat(.{});
 var bulk_out_ring: [trb_count]Trb align(64) = @splat(.{});
-var control_buffer: [1024]u8 align(64) = @splat(0);
+var control_buffer: [4096]u8 align(64) = @splat(0);
 var bulk_buffer: [4096]u8 align(64) = @splat(0);
 var command_index: usize = 0;
 var command_cycle: u1 = 1;
@@ -254,8 +254,28 @@ fn enumerateStorage(port: usize) bool {
         const vendor_id = @as(u16, control_buffer[8]) | (@as(u16, control_buffer[9]) << 8);
         const device_id = @as(u16, control_buffer[10]) | (@as(u16, control_buffer[11]) << 8);
         if (wifi.noteUsbDevice(vendor_id, device_id)) {
-            diagnostic = "Atheros AR9271 USB Wi-Fi adapter detected; driver not loaded";
-            return false;
+            if (!wifi.ar9271FirmwareLoaded()) {
+                diagnostic = "Atheros AR9271 detected; uploading radio firmware";
+                if (!downloadAr9271Firmware()) {
+                    diagnostic = "AR9271 firmware upload failed";
+                    return false;
+                }
+                wifi.markAr9271FirmwareLoaded();
+                diagnostic = "AR9271 firmware uploaded; waiting for radio reboot";
+                if (runCommand(0, 0, (10 << 10) | (@as(u32, slot_id) << 24)) == null) {
+                    diagnostic = "AR9271 firmware loaded; xHCI slot release failed";
+                    return false;
+                }
+                slot_id = 0;
+                const port_offset = @as(u64, cap_length) + 0x400 + @as(u64, port) * 0x10;
+                var reboot_wait: usize = 0;
+                while (reboot_wait < timeout_polls and (read32(port_offset) & 1) == 0) : (reboot_wait += 1) asm volatile ("pause");
+                if ((read32(port_offset) & 1) == 0) {
+                    diagnostic = "AR9271 firmware loaded; USB radio did not reappear";
+                    return false;
+                }
+                return enumerateStorage(port);
+            }
         }
     }
     // Read the configuration descriptor header, then the full descriptor set.
@@ -344,6 +364,23 @@ fn enumerateStorage(port: usize) bool {
     diagnostic = "USB Mass Storage BOT endpoints configured";
     keep_slot = true;
     return true;
+}
+
+/// Load the open AR9271 runtime image through its documented vendor control
+/// requests. The target restarts after the completion request and must be
+/// enumerated again before HTC/WMI scan traffic can be sent.
+fn downloadAr9271Firmware() bool {
+    const image = wifi.ar9271_firmware;
+    var offset: usize = 0;
+    var address: u32 = 0x501000;
+    while (offset < image.len) {
+        const amount = @min(control_buffer.len, image.len - offset);
+        @memcpy(control_buffer[0..amount], image[offset .. offset + amount]);
+        if (!controlRequest(0x40, 0x30, @truncate(address >> 8), 0, control_buffer[0..amount])) return false;
+        offset += amount;
+        address += @intCast(amount);
+    }
+    return controlRequest(0x40, 0x31, 0x9030, 0, &.{});
 }
 
 fn setBulkContext(id: usize, packet: u16, input: bool) void {

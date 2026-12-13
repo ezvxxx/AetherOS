@@ -1,6 +1,7 @@
-//! PCI wireless-adapter inventory. This detects hardware without claiming a
-//! chipset driver or 802.11 scanning/association support is present.
+//! Wi-Fi adapter inventory and AR9271 firmware state.
 const pci = @import("pci.zig");
+
+pub const ar9271_firmware = @embedFile("../assets/firmware/ath9k_htc/htc_9271-1.4.0.fw");
 
 pub const Adapter = struct {
     vendor_id: u16,
@@ -13,10 +14,12 @@ pub const ScanResult = enum { no_adapter, driver_unavailable };
 const capacity = 16;
 var inventory: [capacity]Adapter = undefined;
 var count: usize = 0;
+var ar9271_firmware_loaded = false;
 
 /// Refresh the wireless PCI inventory after `pci.init()`.
 pub fn init() void {
     count = 0;
+    ar9271_firmware_loaded = false;
     for (pci.devices()) |device| {
         // PCI class 02h, subclass 80h is the standard "other network
         // controller" class used by many WLAN adapters. Do not mislabel
@@ -40,6 +43,14 @@ pub fn noteUsbDevice(vendor_id: u16, device_id: u16) bool {
     return true;
 }
 
+pub fn ar9271FirmwareLoaded() bool {
+    return ar9271_firmware_loaded;
+}
+
+pub fn markAr9271FirmwareLoaded() void {
+    ar9271_firmware_loaded = true;
+}
+
 pub fn adapters() []const Adapter {
     return inventory[0..count];
 }
@@ -60,6 +71,7 @@ pub fn vendorName(vendor_id: u16) []const u8 {
 
 pub fn description() []const u8 {
     if (count == 0) return "No supported Wi-Fi adapter detected";
+    if (ar9271_firmware_loaded) return "AR9271 firmware loaded; scan protocol is not ready";
     return "Wi-Fi adapter detected; scanning/connection driver unavailable";
 }
 
@@ -73,6 +85,6 @@ pub fn scan() ScanResult {
 pub fn scanResultText(result: ScanResult) []const u8 {
     return switch (result) {
         .no_adapter => "No Wi-Fi adapter detected",
-        .driver_unavailable => "Wi-Fi scan needs a chipset driver",
+        .driver_unavailable => if (ar9271_firmware_loaded) "AR9271 scan protocol is not ready" else "Wi-Fi scan needs a chipset driver",
     };
 }
