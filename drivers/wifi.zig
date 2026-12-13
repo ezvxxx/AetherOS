@@ -3,7 +3,9 @@
 const pci = @import("pci.zig");
 
 pub const Adapter = struct {
-    device: pci.Device,
+    vendor_id: u16,
+    device_id: u16,
+    transport: enum { pci, usb },
 };
 
 pub const ScanResult = enum { no_adapter, driver_unavailable };
@@ -21,9 +23,21 @@ pub fn init() void {
         // ordinary Ethernet controllers (02h/00h) as Wi-Fi.
         if (device.class != 0x02 or device.subclass != 0x80) continue;
         if (count == inventory.len) break;
-        inventory[count] = .{ .device = device };
+        inventory[count] = .{ .vendor_id = device.vendor_id, .device_id = device.device_id, .transport = .pci };
         count += 1;
     }
+}
+
+/// Record the first supported USB radio. AR9271 uses USB ID 0cf3:9271.
+pub fn noteUsbDevice(vendor_id: u16, device_id: u16) bool {
+    if (vendor_id != 0x0cf3 or device_id != 0x9271) return false;
+    for (adapters()) |adapter| {
+        if (adapter.vendor_id == vendor_id and adapter.device_id == device_id) return true;
+    }
+    if (count == inventory.len) return false;
+    inventory[count] = .{ .vendor_id = vendor_id, .device_id = device_id, .transport = .usb };
+    count += 1;
+    return true;
 }
 
 pub fn adapters() []const Adapter {
@@ -45,7 +59,7 @@ pub fn vendorName(vendor_id: u16) []const u8 {
 }
 
 pub fn description() []const u8 {
-    if (count == 0) return "No PCI Wi-Fi adapter detected";
+    if (count == 0) return "No supported Wi-Fi adapter detected";
     return "Wi-Fi adapter detected; scanning/connection driver unavailable";
 }
 

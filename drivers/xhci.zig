@@ -2,6 +2,7 @@
 //! DMA objects are static kernel objects in the low, identity-mapped image.
 const io = @import("../arch/io.zig");
 const pci = @import("pci.zig");
+const wifi = @import("wifi.zig");
 const vm = @import("../memory/vm.zig");
 
 const Trb = extern struct { parameter: u64 = 0, status: u32 = 0, control: u32 = 0 };
@@ -244,6 +245,18 @@ fn enumerateStorage(port: usize) bool {
     if (address == null or ((address.?.status >> 24) & 0xff) != 1) {
         diagnostic = "xHCI: Address Device failed";
         return false;
+    }
+    // Read the standard device descriptor before class-specific setup. This
+    // lets the Wi-Fi layer identify a passed-through AR9271 without treating
+    // it as a mass-storage device.
+    @memset(&control_buffer, 0);
+    if (controlRequest(0x80, 6, 0x0100, 0, control_buffer[0..18])) {
+        const vendor_id = @as(u16, control_buffer[8]) | (@as(u16, control_buffer[9]) << 8);
+        const device_id = @as(u16, control_buffer[10]) | (@as(u16, control_buffer[11]) << 8);
+        if (wifi.noteUsbDevice(vendor_id, device_id)) {
+            diagnostic = "Atheros AR9271 USB Wi-Fi adapter detected; driver not loaded";
+            return false;
+        }
     }
     // Read the configuration descriptor header, then the full descriptor set.
     @memset(&control_buffer, 0);

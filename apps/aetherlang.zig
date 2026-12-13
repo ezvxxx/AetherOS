@@ -2306,13 +2306,13 @@ fn drawMemoryInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u1
 fn drawDeviceInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {
     var line: [120]u8 = undefined;
     if (wifi.adapters().len != 0) {
-        const adapter = wifi.adapters()[0].device;
+        const adapter = wifi.adapters()[0];
         const summary = std.fmt.bufPrint(&line, "Wi-Fi: {s} adapter detected", .{wifi.vendorName(adapter.vendor_id)}) catch return;
         drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, summary);
-        const id_line = std.fmt.bufPrint(&line, "PCI {X:0>4}:{X:0>4}; scan/connect driver unavailable", .{ adapter.vendor_id, adapter.device_id }) catch return;
+        const id_line = std.fmt.bufPrint(&line, "{s} {X:0>4}:{X:0>4}; scan driver unavailable", .{ @tagName(adapter.transport), adapter.vendor_id, adapter.device_id }) catch return;
         drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, id_line);
     } else {
-        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, "Wi-Fi: no PCI adapter detected");
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, "Wi-Fi: no supported adapter detected");
         drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, "Network scanning is unavailable");
     }
     if (usb.controllers().len != 0) {

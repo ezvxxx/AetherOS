@@ -3066,9 +3066,9 @@ fn drawQuickSettings() void {
     canvas.fillRoundedRect(bounds.x + 12, bounds.y + 42, bounds.w -| 24, 100, 8, card);
     font.drawText(bounds.x + 22, bounds.y + 54, "Wi-Fi", 1, text);
     if (wifi.adapters().len != 0) {
-        const device = wifi.adapters()[0].device;
+        const device = wifi.adapters()[0];
         var details: [64]u8 = undefined;
-        const description = std.fmt.bufPrint(&details, "{s}  PCI {X}:{X}", .{ wifi.vendorName(device.vendor_id), device.vendor_id, device.device_id }) catch "Adapter detected";
+        const description = std.fmt.bufPrint(&details, "{s}  {s} {X}:{X}", .{ wifi.vendorName(device.vendor_id), @tagName(device.transport), device.vendor_id, device.device_id }) catch "Adapter detected";
         font.drawText(bounds.x + 22, bounds.y + 75, description, 1, muted);
         font.drawText(bounds.x + 22, bounds.y + 92, "Nearby network scan unavailable", 1, muted);
     } else {
