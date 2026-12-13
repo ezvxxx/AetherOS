@@ -54,6 +54,8 @@ var storage_port: u8 = 0xff;
 var attempted_ports: u64 = 0;
 var diagnostic: []const u8 = "xHCI is not initialized";
 var tag: u32 = 1;
+var bot_check_condition = false;
+var bulk_stage: enum { cbw, data, csw } = .cbw;
 
 fn mmio32(offset: u64) *volatile u32 {
     return @ptrFromInt(mmio + offset);
@@ -360,18 +362,49 @@ fn bulkTransfer(input: bool, buffer: []u8) bool {
     write32(doorbell_offset + @as(u32, slot_id) * 4, @intCast(id));
     var spin: usize = 0;
     var completed = false;
+    var saw_transfer_event = false;
+    var completion_code: u8 = 0;
     while (spin < 32) : (spin += 1) {
         const event = nextEvent() orelse break;
+        if (((event.control >> 10) & 0x3f) == 32) {
+            saw_transfer_event = true;
+            completion_code = @truncate(event.status >> 24);
+        }
         if (((event.control >> 10) & 0x3f) == 32 and ((event.control >> 24) & 0xff) == slot_id and ((event.control >> 16) & 0x1f) == id) {
-            completed = ((event.status >> 24) & 0xff) == 1;
+            completed = completion_code == 1;
             break;
         }
+    }
+    if (!completed) {
+        diagnostic = if (!saw_transfer_event) switch (bulk_stage) {
+            .cbw => "USB BOT CBW timed out waiting for xHCI",
+            .data => "USB BOT data timed out waiting for xHCI",
+            .csw => "USB BOT CSW timed out waiting for xHCI",
+        } else if (completion_code == 6) switch (bulk_stage) {
+            .cbw => "USB BOT CBW endpoint STALL",
+            .data => "USB BOT data endpoint STALL",
+            .csw => "USB BOT CSW endpoint STALL",
+        } else if (completion_code == 4) switch (bulk_stage) {
+            .cbw => "USB BOT CBW transaction error",
+            .data => "USB BOT data transaction error",
+            .csw => "USB BOT CSW transaction error",
+        } else if (completion_code == 3) switch (bulk_stage) {
+            .cbw => "USB BOT CBW babble error",
+            .data => "USB BOT data babble error",
+            .csw => "USB BOT CSW babble error",
+        } else if (completion_code == 13) switch (bulk_stage) {
+            .cbw => "USB BOT CBW unexpectedly short",
+            .data => "USB BOT data unexpectedly short",
+            .csw => "USB BOT CSW unexpectedly short",
+        } else "USB BOT xHCI transfer completion error";
+        return false;
     }
     if (input and completed) @memcpy(buffer, bulk_buffer[0..buffer.len]);
     return completed;
 }
 
 fn botCommand(command_bytes: []const u8, input: bool, data: []u8) bool {
+    bot_check_condition = false;
     const command_tag = tag;
     tag +%= 1;
     var cbw: [31]u8 = @splat(0);
@@ -382,11 +415,25 @@ fn botCommand(command_bytes: []const u8, input: bool, data: []u8) bool {
     cbw[12] = if (input) 0x80 else 0;
     cbw[14] = @intCast(command_bytes.len);
     @memcpy(cbw[15 .. 15 + command_bytes.len], command_bytes);
+    bulk_stage = .cbw;
     if (!bulkTransfer(false, &cbw)) return false;
-    if (data.len != 0 and !bulkTransfer(input, data)) return false;
+    if (data.len != 0) {
+        bulk_stage = .data;
+        if (!bulkTransfer(input, data)) return false;
+    }
     var csw: [13]u8 = undefined;
+    bulk_stage = .csw;
     if (!bulkTransfer(true, &csw)) return false;
-    return getLe32(&csw, 0) == 0x53425355 and getLe32(&csw, 4) == command_tag and csw[12] == 0;
+    if (getLe32(&csw, 0) != 0x53425355 or getLe32(&csw, 4) != command_tag) {
+        diagnostic = "USB BOT CSW signature or tag mismatch";
+        return false;
+    }
+    if (csw[12] != 0) {
+        bot_check_condition = csw[12] == 1;
+        diagnostic = if (bot_check_condition) "USB BOT command returned CHECK CONDITION" else "USB BOT command returned invalid CSW status";
+        return false;
+    }
+    return true;
 }
 
 fn putLe32(bytes: []u8, offset: usize, value: u32) void {
@@ -502,7 +549,6 @@ pub fn init() bool {
                 return true;
             }
             releaseStorageSlot();
-            diagnostic = "USB BOT device found; READ CAPACITY failed";
         }
     };
     return true;
@@ -529,10 +575,20 @@ fn takeOwnership(hcc: u32) void {
 fn probeCapacity() bool {
     var capacity: [8]u8 = @splat(0);
     const cmd = [_]u8{ 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    if (!botCommand(&cmd, true, &capacity)) return false;
+    if (!botCommand(&cmd, true, &capacity)) {
+        if (bot_check_condition) diagnostic = "USB READ CAPACITY got CHECK CONDITION; SCSI sense is needed";
+        return false;
+    }
     const last_lba = be32(&capacity, 0);
     const block_size = be32(&capacity, 4);
-    if (block_size != 512 or last_lba == 0) return false;
+    if (block_size != 512) {
+        diagnostic = "USB storage uses an unsupported sector size";
+        return false;
+    }
+    if (last_lba == 0) {
+        diagnostic = "USB storage reported an empty device";
+        return false;
+    }
     storage_blocks = last_lba +| 1;
     return true;
 }

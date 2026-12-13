@@ -114,6 +114,7 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
         panic_handler.trace("storage: AHCI found no usable SATA disks");
     }
     usb.init();
+    panic_handler.trace(usb.description());
     panic_handler.trace("storage: mount start");
     state.fs_mounted = storage.mount();
     panic_handler.trace(if (!state.fs_mounted) "storage: no disk mounted" else if (storage.mountedKind() == .apfs) "storage: APFS volume mounted" else if (storage.mountedKind() == .ext2) "storage: ext2 mounted" else "storage: FAT32 mounted");
