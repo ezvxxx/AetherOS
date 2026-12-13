@@ -2627,13 +2627,21 @@ pub fn canDrawWindowRegion() bool {
     return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and desktop_menu == .none and !s.dragging;
 }
 
+pub fn canDrawDragRegion() bool {
+    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and desktop_menu == .none;
+}
+
+pub fn drawDesktopRegion(x: u64, y: u64, w: u64, h: u64) void {
+    canvas.setClip(x, y, w, h);
+    drawDesktop();
+    canvas.clearClip();
+}
+
 pub fn drawWindowRegion(index: usize) void {
     if (index >= s.windows.len) return;
     const win = s.windows[index];
     if (!win.open or win.minimized) return;
-    canvas.setClip(win.x, win.y, win.w, win.h);
-    drawDesktop();
-    canvas.clearClip();
+    drawDesktopRegion(win.x, win.y, win.w, win.h);
 }
 
 pub fn drawDesktop() void {

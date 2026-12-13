@@ -155,9 +155,15 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
         if (notifications.update()) redraw = true;
         if (aetherlang.pollBackgroundTasks()) redraw = true;
         const keyboard_changed = keyboard.pollKeyboard();
+        const redraw_before_mouse = redraw;
+        const was_dragging = state.dragging;
+        const drag_index = state.active_window;
+        const old_drag_window = if (drag_index >= 0) state.windows[@intCast(drag_index)] else state.Window{};
         const mouse_update = mouse.pollMouse();
+        var non_mouse_redraw = redraw_before_mouse;
         if (usb.poll()) {
             redraw = true;
+            non_mouse_redraw = true;
             // If the user was browsing removable media when it disappeared,
             // restore the original system volume before refreshing the UI.
             if (storage.usbSelected() and !usb.storageReady()) {
@@ -173,14 +179,19 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
         if (state.network_updated) {
             state.network_updated = false;
             redraw = true;
+            non_mouse_redraw = true;
         }
-        if (mouse_update.cursor_changed and !canvas.hasBackbuffer()) redraw = true;
+        if (mouse_update.cursor_changed and !canvas.hasBackbuffer()) {
+            redraw = true;
+            non_mouse_redraw = true;
+        }
         if (state.ethernet_present) {
             const link_up = e1000.linkUp();
             if (link_up != state.ethernet_link_up) {
                 state.ethernet_link_up = link_up;
                 notifications.show(if (link_up) "Ethernet connected" else "Ethernet disconnected");
                 redraw = true;
+                non_mouse_redraw = true;
             }
         }
         const structural_redraw = redraw;
@@ -193,11 +204,24 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
             if (frame_trace_pending) panic_handler.trace("ui: first frame draw start");
             if (is_first_frame and state.boot_splash_visible) brand.finishBootSplash();
             const active: usize = if (state.active_window >= 0) @intCast(state.active_window) else state.windows.len;
+            const drag_window = if (drag_index >= 0 and drag_index == state.active_window) state.windows[@intCast(drag_index)] else state.Window{};
+            const drag_only = mouse_update.desktop_changed and !non_mouse_redraw and !keyboard_changed and
+                (!game_changed or drag_index == 7) and (!media_changed or drag_index == 11) and
+                was_dragging and state.dragging and drag_index >= 0 and drag_index == state.active_window and
+                old_drag_window.open and drag_window.open and canvas.hasBackbuffer() and desktop.canDrawDragRegion() and
+                (old_drag_window.x != drag_window.x or old_drag_window.y != drag_window.y or old_drag_window.w != drag_window.w or old_drag_window.h != drag_window.h);
             const window_only = !structural_redraw and desktop.canDrawWindowRegion() and canvas.hasBackbuffer() and active < state.windows.len and
                 ((keyboard_changed and keyboard.active_window_only_update and !game_changed and !media_changed) or
                 (!keyboard_changed and game_changed and !media_changed and active == 7) or
                 (!keyboard_changed and media_changed and !game_changed and active == 11));
-            if (window_only) {
+            if (drag_only) {
+                const left = @min(old_drag_window.x, drag_window.x);
+                const top = @min(old_drag_window.y, drag_window.y);
+                const right = @max(old_drag_window.x +| old_drag_window.w, drag_window.x +| drag_window.w);
+                const bottom = @max(old_drag_window.y +| old_drag_window.h, drag_window.y +| drag_window.h);
+                desktop.drawDesktopRegion(left, top, right - left, bottom - top);
+                canvas.presentRegion(left, top, right - left, bottom - top);
+            } else if (window_only) {
                 const win = state.windows[active];
                 desktop.drawWindowRegion(active);
                 canvas.presentRegion(win.x, win.y, win.w, win.h);
