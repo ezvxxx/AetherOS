@@ -2127,10 +2127,8 @@ pub fn drawWindow(index: usize) void {
         const title_x = win.x + 72;
         const title_color = if (aetherlang.taskInfoByPid(win.task_id)) |info| canvas.color(@truncate(info.package.icon_color >> 16), @truncate(info.package.icon_color >> 8), @truncate(info.package.icon_color)) else accent;
         canvas.fillRoundedRect(title_x, win.y + 11, 10, 10, 5, title_color);
-        const visible = @min(title_label.len, @as(usize, @intCast((win.w -| 192) / 6)));
+        const visible = @min(title_label.len, @as(usize, @intCast((win.w -| 104) / 6)));
         font.drawText(title_x + 16, win.y + 11, title_label[0..visible], 1, text);
-        font.drawText(win.x + win.w -| 86, win.y + 11, "PID", 1, muted);
-        font.drawTextNumber(win.x + win.w -| 68, win.y + 11, win.task_id, "", 0, muted);
     } else {
         font.drawText(win.x + 72, win.y + 11, appTitle(win.app), 1, text);
     }
