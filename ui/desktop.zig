@@ -341,7 +341,7 @@ pub fn init() void {
     var finder_label_migrated = false;
     for (0..count) |_| {
         if (cursor + (if (version_two) @as(usize, 4) else 3) > length) break;
-        const app_id = data[cursor];
+        var app_id = data[cursor];
         const column = data[cursor + 1];
         const row = data[cursor + 2];
         var name_len: usize = 0;
@@ -352,7 +352,8 @@ pub fn init() void {
             @memcpy(name[0..name_len], data[cursor + 4 ..][0..name_len]);
             cursor += 4 + name_len;
         } else cursor += 3;
-        if (app_id == @intFromEnum(s.App.files) and name_len == 6 and std.mem.eql(u8, name[0..name_len], "Finder")) {
+        if (name_len == 6 and std.mem.eql(u8, name[0..name_len], "Finder")) {
+            app_id = @intFromEnum(s.App.files);
             name = @splat(0);
             @memcpy(name[0..5], "Files");
             name_len = 5;
@@ -2730,6 +2731,7 @@ pub fn drawActiveWindow() ?usize {
 }
 
 pub fn drawDesktop() void {
+    if (!finder_enabled) top_menu = .none;
     if (s.screen_locked) {
         drawLockScreen();
         return;
