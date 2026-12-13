@@ -200,14 +200,14 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
             if (frame_trace_pending) panic_handler.trace("ui: first frame draw start");
             if (is_first_frame and state.boot_splash_visible) brand.finishBootSplash();
             desktop.drawDesktop();
-            canvas.presentFrame();
+            if (is_first_frame) canvas.presentFrame() else canvas.presentChangedFrame();
             if (frame_trace_pending) {
                 panic_handler.trace("ui: first frame presented");
                 frame_trace_pending = false;
             }
         } else if (clock_changed and state.screen_locked) {
             desktop.drawDesktop();
-            canvas.presentFrame();
+            canvas.presentChangedFrame();
         }
         if (state.screenshot_requested) {
             state.screenshot_requested = false;
@@ -220,7 +220,7 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
                 notifications.show("Screenshot failed; check the disk");
             }
             desktop.drawDesktop();
-            canvas.presentFrame();
+            canvas.presentChangedFrame();
         }
         if (!redraw and mouse_update.cursor_changed) canvas.presentCursor();
         asm volatile ("hlt");

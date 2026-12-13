@@ -36,6 +36,35 @@ pub fn presentFrame() void {
     gpu.flush(0, 0, s.fb.width, s.fb.height);
 }
 
+/// Compare the composed backbuffer with the displayed frame in horizontal
+/// bands. One transfer per changed band avoids a full-screen VirtIO upload
+/// when a window, notification, or clock occupies only part of the screen.
+pub fn presentChangedFrame() void {
+    const source = s.framebuffer_backbuffer orelse { presentFrame(); return; };
+    const destination: [*]const u32 = @ptrCast(@alignCast(s.fb.address orelse return));
+    const stride: usize = @intCast(s.fb.pitch / 4);
+    const width: usize = @intCast(s.fb.width);
+    const height: usize = @intCast(s.fb.height);
+    var top: usize = 0;
+    while (top < height) : (top += 32) {
+        const bottom = @min(top + 32, height);
+        var left = width;
+        var right: usize = 0;
+        for (top..bottom) |y| {
+            const row = y * stride;
+            var x: usize = 0;
+            while (x < width) : (x += 1) {
+                if (source[row + x] != destination[row + x]) {
+                    left = @min(left, x);
+                    right = @max(right, x + 1);
+                }
+            }
+        }
+        if (right > left) presentRegion(@intCast(left), @intCast(top), @intCast(right - left), @intCast(bottom - top));
+    }
+    if (!cursor_drawn or cursor_x != s.mouse_x or cursor_y != s.mouse_y) presentCursor();
+}
+
 pub fn presentRegion(x: u64, y: u64, width: u64, height: u64) void {
     const source = s.framebuffer_backbuffer orelse return;
     const destination: [*]u32 = @ptrCast(@alignCast(s.fb.address orelse return));
