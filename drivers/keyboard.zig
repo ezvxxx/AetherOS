@@ -755,7 +755,7 @@ pub fn pollKeyboard() bool {
         active_window_only_update = false;
 
         const game_active = s.active_window >= 0 and s.windows[@intCast(s.active_window)].app == .game;
-        if (game_active and ((extended and (code == 0x4b or code == 0x4d)) or (!extended and code == 0x39))) {
+        if (game_active and ((extended and (code == 0x4b or code == 0x4d)) or (!extended and (code == 0x39 or code == 0x2e)))) {
             game.key(code, extended);
             changed = true;
             continue;
