@@ -2634,11 +2634,11 @@ pub fn drawWindow(index: usize) void {
                 }
             }
             if (studio_examples_open) {
-                const menu_x = win.x + 454;
-                const menu_y = win.y + 62;
-                canvas.fillRoundedRect(menu_x, menu_y, 180, 60, 5, if (s.dark_theme) canvas.color(38, 38, 40) else canvas.color(255, 255, 255));
+                const examples_menu_x = win.x + 454;
+                const examples_menu_y = win.y + 62;
+                canvas.fillRoundedRect(examples_menu_x, examples_menu_y, 180, 60, 5, if (s.dark_theme) canvas.color(38, 38, 40) else canvas.color(255, 255, 255));
                 const examples = [_][]const u8{ "Hello AetherOS", "File Workspace", "State and Events" };
-                for (examples, 0..) |label, i| font.drawText(menu_x + 10, menu_y + 7 + @as(u64, @intCast(i)) * 20, label, 1, text);
+                for (examples, 0..) |label, i| font.drawText(examples_menu_x + 10, examples_menu_y + 7 + @as(u64, @intCast(i)) * 20, label, 1, text);
             }
         },
         .aether_runtime => {

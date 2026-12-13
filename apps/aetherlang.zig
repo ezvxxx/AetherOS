@@ -1885,11 +1885,11 @@ fn dispatchButton(task: *AppTask, id: u8) RuntimeAction {
                         task.cwd = task.cwd_stack[task.cwd_depth];
                     }
                 } else if (state.fs_mounted and validLeafName(name)) {
-                    if (fat32.changeDirectory(task.cwd, name)) |next| {
+                    if (fat32.changeDirectory(task.cwd, name)) |next_cwd| {
                         if (@as(usize, task.cwd_depth) < task.cwd_stack.len - 1) {
                             task.cwd_stack[task.cwd_depth] = task.cwd;
                             task.cwd_depth += 1;
-                            task.cwd = next;
+                            task.cwd = next_cwd;
                         } else notifications.show("Directory nesting limit reached");
                     } else notifications.show("Directory not found");
                 }

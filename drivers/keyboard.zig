@@ -907,8 +907,11 @@ pub fn pollKeyboard() bool {
                 while (n < 4) : (n += 1) insertTerminalChar(' ');
             } else if (editing and studio_active and !ctrl and !alt and !shift) {
                 if (!desktop.acceptStudioCompletion()) {
-                    const range = editor.selectedRange() orelse .{ .first = s.editor_cursor, .last = s.editor_cursor };
-                    _ = editor.replaceRange(range.first, range.last, "    ");
+                    if (editor.selectedRange()) |range| {
+                        _ = editor.replaceRange(range.first, range.last, "    ");
+                    } else {
+                        _ = editor.replaceRange(s.editor_cursor, s.editor_cursor, "    ");
+                    }
                 }
             } else if (shift) {
                 desktop.focusPreviousWindow();
