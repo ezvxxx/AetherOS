@@ -229,6 +229,159 @@ pub fn setStudioStatus(message: []const u8) void {
     setStatus(message);
 }
 
+pub const CompletionItem = struct { label: []const u8, insert_text: []const u8, detail: []const u8 };
+pub const CompletionList = struct {
+    items: [8]CompletionItem = undefined,
+    count: usize = 0,
+    replace_start: usize = 0,
+    replace_end: usize = 0,
+};
+
+const CompletionDefinition = CompletionItem;
+const ui_completions = [_]CompletionDefinition{
+    .{ .label = "panel", .insert_text = "panel(", .detail = "panel(x, y, w, h, color) — draw a panel" },
+    .{ .label = "roundedPanel", .insert_text = "roundedPanel(", .detail = "roundedPanel(x, y, w, h, radius, color)" },
+    .{ .label = "label", .insert_text = "label(", .detail = "label(x, y, color, text) — draw text" },
+    .{ .label = "border", .insert_text = "border(", .detail = "border(x, y, w, h, color)" },
+    .{ .label = "divider", .insert_text = "divider(", .detail = "divider(x1, y1, x2, y2, color)" },
+    .{ .label = "circle", .insert_text = "circle(", .detail = "circle(cx, cy, radius, color)" },
+    .{ .label = "button", .insert_text = "button(", .detail = "button(id, x, y, w, h, color, label)" },
+    .{ .label = "textField", .insert_text = "textField(", .detail = "textField(id, x, y, w, h, placeholder)" },
+    .{ .label = "notifyOnClick", .insert_text = "notifyOnClick(", .detail = "notifyOnClick(buttonId, message)" },
+    .{ .label = "launchOnClick", .insert_text = "launchOnClick(", .detail = "launchOnClick(buttonId, appName)" },
+    .{ .label = "copyOnClick", .insert_text = "copyOnClick(", .detail = "copyOnClick(buttonId, text)" },
+    .{ .label = "themeOnClick", .insert_text = "themeOnClick(", .detail = "themeOnClick(buttonId, \"dark\" or \"light\")" },
+    .{ .label = "every", .insert_text = "every(", .detail = "every(milliseconds, message) — repeating notification" },
+};
+const os_completions = [_]CompletionDefinition{
+    .{ .label = "info", .insert_text = "info(", .detail = "info(x, y, color) — system details" },
+    .{ .label = "network", .insert_text = "network(", .detail = "network(x, y, color) — network status" },
+    .{ .label = "clock", .insert_text = "clock(", .detail = "clock(x, y, color) — time and date" },
+    .{ .label = "memory", .insert_text = "memory(", .detail = "memory(x, y, color) — memory usage" },
+    .{ .label = "devices", .insert_text = "devices(", .detail = "devices(x, y, color) — detected hardware" },
+    .{ .label = "account", .insert_text = "account(", .detail = "account(x, y, color) — current user" },
+    .{ .label = "every", .insert_text = "every(", .detail = "every(milliseconds, message) — repeating notification" },
+};
+const fs_completions = [_]CompletionDefinition{
+    .{ .label = "list", .insert_text = "list(", .detail = "list(x, y, color) — list current directory" },
+    .{ .label = "readText", .insert_text = "readText(", .detail = "readText(x, y, color, filename)" },
+    .{ .label = "writeOnClick", .insert_text = "writeOnClick(", .detail = "writeOnClick(buttonId, filename, text)" },
+    .{ .label = "writeInputOnClick", .insert_text = "writeInputOnClick(", .detail = "Save a text field to a file" },
+    .{ .label = "writeFieldsOnClick", .insert_text = "writeFieldsOnClick(", .detail = "Save one input field using another as filename" },
+    .{ .label = "deleteOnClick", .insert_text = "deleteOnClick(", .detail = "Delete a file after a button click" },
+    .{ .label = "makeDirectoryOnClick", .insert_text = "makeDirectoryOnClick(", .detail = "Create a folder after a button click" },
+    .{ .label = "renameOnClick", .insert_text = "renameOnClick(", .detail = "Rename a file or folder after a click" },
+    .{ .label = "changeDirectoryOnClick", .insert_text = "changeDirectoryOnClick(", .detail = "Change the task's current directory" },
+};
+const graphics_completions = [_]CompletionDefinition{
+    .{ .label = "clear", .insert_text = "clear(", .detail = "clear(color) — fill the app background" },
+    .{ .label = "rect", .insert_text = "rect(", .detail = "rect(x, y, w, h, color)" },
+    .{ .label = "outline", .insert_text = "outline(", .detail = "outline(x, y, w, h, color)" },
+    .{ .label = "line", .insert_text = "line(", .detail = "line(x1, y1, x2, y2, color)" },
+    .{ .label = "circle", .insert_text = "circle(", .detail = "circle(cx, cy, radius, color)" },
+    .{ .label = "text", .insert_text = "text(", .detail = "text(x, y, color, content)" },
+};
+const state_completions = [_]CompletionDefinition{
+    .{ .label = "number", .insert_text = "number(", .detail = "number(x, y, color, variable)" },
+    .{ .label = "setOnClick", .insert_text = "setOnClick(", .detail = "Set a state variable when a button is clicked" },
+    .{ .label = "addOnClick", .insert_text = "addOnClick(", .detail = "Add to state when a button is clicked" },
+    .{ .label = "setOnKey", .insert_text = "setOnKey(", .detail = "Set state when a scan code and flags match" },
+    .{ .label = "addOnKey", .insert_text = "addOnKey(", .detail = "Add to state when a key event matches" },
+    .{ .label = "addEvery", .insert_text = "addEvery(", .detail = "addEvery(ms, variable, delta) — timed state update" },
+};
+const keyword_completions = [_]CompletionDefinition{
+    .{ .label = "app", .insert_text = "app \"\"", .detail = "Declare the app's display name" },
+    .{ .label = "const", .insert_text = "const ", .detail = "Declare an immutable value or imported module" },
+    .{ .label = "var", .insert_text = "var ", .detail = "Declare mutable app state" },
+    .{ .label = "if", .insert_text = "if ", .detail = "Conditionally draw when a state value matches" },
+    .{ .label = "repeat", .insert_text = "repeat ", .detail = "Repeat a block 1 to 32 times at build time" },
+    .{ .label = "version", .insert_text = "version \"1.0.0\"", .detail = "Set the app version" },
+    .{ .label = "window", .insert_text = "window ", .detail = "Set content width and height" },
+    .{ .label = "permissions", .insert_text = "permissions ", .detail = "Declare app capabilities" },
+};
+
+fn completionCharacter(ch: u8) bool {
+    return (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
+}
+
+fn importedModule(source: []const u8, alias: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw_line| {
+        var line = std.mem.trim(u8, raw_line, " \t\r");
+        if (std.mem.startsWith(u8, line, "pub const ")) line = line[4..];
+        if (!std.mem.startsWith(u8, line, "const ")) continue;
+        line = std.mem.trim(u8, line[6..], " \t");
+        const equal = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const left = std.mem.trim(u8, line[0..equal], " \t");
+        const colon = std.mem.indexOfScalar(u8, left, ':');
+        const name = std.mem.trim(u8, if (colon) |index| left[0..index] else left, " \t");
+        if (!std.mem.eql(u8, name, alias)) continue;
+        const import_at = std.mem.indexOf(u8, line[equal + 1 ..], "@import(") orelse continue;
+        const expression = line[equal + 1 + import_at + 8 ..];
+        const quote_start = std.mem.indexOfScalar(u8, expression, '"') orelse continue;
+        const quote_end = std.mem.indexOfScalar(u8, expression[quote_start + 1 ..], '"') orelse continue;
+        return expression[quote_start + 1 .. quote_start + 1 + quote_end];
+    }
+    return null;
+}
+
+fn appendCompletions(list: *CompletionList, prefix: []const u8, definitions: []const CompletionDefinition) void {
+    for (definitions) |item| {
+        if (list.count == list.items.len) return;
+        if (std.mem.startsWith(u8, item.label, prefix)) {
+            list.items[list.count] = item;
+            list.count += 1;
+        }
+    }
+}
+
+/// Return bounded, context-aware SDK and language completions for the Studio editor.
+pub fn completions(source: []const u8, cursor_in: usize, force: bool) CompletionList {
+    const cursor = @min(cursor_in, source.len);
+    var list = CompletionList{ .replace_start = cursor, .replace_end = cursor };
+    var word_start = cursor;
+    while (word_start > 0 and completionCharacter(source[word_start - 1])) : (word_start -= 1) {}
+    var word_end = cursor;
+    while (word_end < source.len and completionCharacter(source[word_end])) : (word_end += 1) {}
+    list.replace_start = word_start;
+    list.replace_end = word_end;
+    const prefix = source[word_start..cursor];
+
+    if (word_start > 0 and source[word_start - 1] == '.') {
+        var qualifier_start = word_start - 1;
+        while (qualifier_start > 0 and (completionCharacter(source[qualifier_start - 1]) or source[qualifier_start - 1] == '.')) : (qualifier_start -= 1) {}
+        const qualifier = source[qualifier_start .. word_start - 1];
+        const last_dot = std.mem.lastIndexOfScalar(u8, qualifier, '.') orelse qualifier.len;
+        const alias = qualifier[0..last_dot];
+        var module = if (alias.len == 0) importedModule(source, qualifier) else importedModule(source, alias);
+        if (module) |module_name| {
+            if (std.mem.eql(u8, module_name, "std")) {
+                const nested_start = if (last_dot < qualifier.len) last_dot + 1 else last_dot;
+                const nested = qualifier[nested_start..];
+                if (nested.len == 0) {
+                    const modules = [_]CompletionDefinition{
+                        .{ .label = "ui", .insert_text = "ui.", .detail = "User interface API" },
+                        .{ .label = "os", .insert_text = "os.", .detail = "Operating system services" },
+                        .{ .label = "fs", .insert_text = "fs.", .detail = "App-scoped filesystem" },
+                        .{ .label = "graphics", .insert_text = "graphics.", .detail = "Drawing primitives" },
+                        .{ .label = "state", .insert_text = "state.", .detail = "Mutable state and event handlers" },
+                    };
+                    appendCompletions(&list, prefix, &modules);
+                    return list;
+                }
+                module = nested;
+            }
+            if (std.mem.eql(u8, module.?, "ui")) appendCompletions(&list, prefix, &ui_completions) else if (std.mem.eql(u8, module.?, "os")) appendCompletions(&list, prefix, &os_completions) else if (std.mem.eql(u8, module.?, "fs")) appendCompletions(&list, prefix, &fs_completions) else if (std.mem.eql(u8, module.?, "graphics")) appendCompletions(&list, prefix, &graphics_completions) else if (std.mem.eql(u8, module.?, "state")) appendCompletions(&list, prefix, &state_completions);
+            return list;
+        }
+        return list;
+    }
+
+    if (prefix.len == 0 and !force) return list;
+    appendCompletions(&list, prefix, &keyword_completions);
+    return list;
+}
+
 const DirectiveResult = enum { not_directive, ok, invalid };
 
 fn packageDirective(raw_line: []const u8) DirectiveResult {

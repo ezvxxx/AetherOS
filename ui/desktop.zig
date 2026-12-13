@@ -40,6 +40,16 @@ const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .b
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
 var studio_examples_open = false;
+var studio_completion_selected: usize = 0;
+var studio_completion_dismissed = false;
+var studio_completion_dismissed_cursor: usize = 0;
+var studio_completion_dismissed_len: usize = 0;
+var studio_completion_forced = false;
+var studio_completion_forced_cursor: usize = 0;
+var studio_completion_forced_len: usize = 0;
+var studio_completion_last_cursor: usize = 0;
+var studio_completion_last_len: usize = 0;
+var studio_completion_has_snapshot = false;
 var shortcuts: [shortcut_capacity]Shortcut = undefined;
 var shortcut_count: usize = 0;
 var desktop_files: [32]fat32.Entry = undefined;
@@ -1281,6 +1291,96 @@ fn loadStudioExample(example: aetherlang.StudioExample) void {
     aetherlang.setStudioStatus("Example loaded; save it or build and run it");
 }
 
+fn studioCompletions() aetherlang.CompletionList {
+    if (s.active_window < 0 or s.windows[@intCast(s.active_window)].app != .aether_studio) return .{};
+    const cursor = s.editor_cursor;
+    const length = s.editor_len;
+    if (studio_completion_has_snapshot and (cursor != studio_completion_last_cursor or length != studio_completion_last_len)) {
+        studio_completion_selected = 0;
+        studio_completion_dismissed = false;
+        studio_completion_forced = false;
+    }
+    studio_completion_last_cursor = cursor;
+    studio_completion_last_len = length;
+    studio_completion_has_snapshot = true;
+    if (studio_completion_dismissed and cursor == studio_completion_dismissed_cursor and length == studio_completion_dismissed_len) return .{};
+    const force = studio_completion_forced and cursor == studio_completion_forced_cursor and length == studio_completion_forced_len;
+    return aetherlang.completions(s.editor_buffer[0..length], cursor, force);
+}
+
+pub fn studioCompletionVisible() bool {
+    return studioCompletions().count != 0;
+}
+
+pub fn showStudioCompletions() void {
+    studio_completion_dismissed = false;
+    studio_completion_forced = true;
+    studio_completion_forced_cursor = s.editor_cursor;
+    studio_completion_forced_len = s.editor_len;
+    studio_completion_selected = 0;
+}
+
+pub fn dismissStudioCompletions() bool {
+    if (studioCompletions().count == 0) return false;
+    studio_completion_dismissed = true;
+    studio_completion_dismissed_cursor = s.editor_cursor;
+    studio_completion_dismissed_len = s.editor_len;
+    studio_completion_forced = false;
+    return true;
+}
+
+pub fn moveStudioCompletion(reverse: bool) bool {
+    const list = studioCompletions();
+    if (list.count == 0) return false;
+    if (reverse) studio_completion_selected = if (studio_completion_selected == 0) list.count - 1 else studio_completion_selected - 1 else studio_completion_selected = (studio_completion_selected + 1) % list.count;
+    studio_completion_forced = false;
+    return true;
+}
+
+pub fn acceptStudioCompletion() bool {
+    const list = studioCompletions();
+    if (list.count == 0) return false;
+    studio_completion_selected = @min(studio_completion_selected, list.count - 1);
+    const item = list.items[studio_completion_selected];
+    if (!editor.replaceRange(list.replace_start, list.replace_end, item.insert_text)) return false;
+    studio_completion_selected = 0;
+    studio_completion_dismissed = false;
+    studio_completion_forced = false;
+    aetherlang.setStudioStatus("");
+    return true;
+}
+
+const StudioCompletionPlacement = struct { x: u64, y: u64, width: u64, height: u64, row_height: u64 };
+
+fn studioCompletionPlacement(win: s.Window, list: aetherlang.CompletionList) StudioCompletionPlacement {
+    const width = @min(@as(u64, 260), win.w / 2 -| 32);
+    const row_height: u64 = 24;
+    const height = @as(u64, @intCast(list.count)) * row_height + 4;
+    const code_x = win.x + 38;
+    const code_y = win.y + 72;
+    const cell = studioCompletionCursorCell();
+    const caret_x = code_x + cell.column * 6;
+    const left = win.x + 14;
+    const right = win.x + win.w / 2 -| 8;
+    const x = @min(@max(caret_x, left), right -| width);
+    const desired_y = code_y + cell.row * 10 + 10;
+    const bottom_limit = win.y + win.h -| height -| 28;
+    return .{ .x = x, .y = @min(desired_y, bottom_limit), .width = width, .height = height, .row_height = row_height };
+}
+
+const StudioCursorCell = struct { row: u64 = 0, column: u64 = 0 };
+
+fn studioCompletionCursorCell() StudioCursorCell {
+    var cell = StudioCursorCell{};
+    for (s.editor_buffer[0..@min(s.editor_cursor, s.editor_len)]) |ch| {
+        if (ch == '\n') {
+            cell.row += 1;
+            cell.column = 0;
+        } else cell.column += 1;
+    }
+    return cell;
+}
+
 fn openAetherTaskWindow(pid: u32) bool {
     for (app_task_first_slot..s.windows.len) |index| {
         const win = &s.windows[index];
@@ -1864,6 +1964,39 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 task_manager_selection = null;
             }
             return;
+        }
+        if (win.app == .aether_studio) {
+            const suggestions = studioCompletions();
+            if (suggestions.count != 0) {
+                const popup = studioCompletionPlacement(win.*, suggestions);
+                if (x >= popup.x and x < popup.x + popup.width and y >= popup.y and y < popup.y + popup.height) {
+                    const row: usize = @intCast((y - popup.y) / popup.row_height);
+                    if (row < suggestions.count) {
+                        studio_completion_selected = row;
+                        _ = acceptStudioCompletion();
+                    }
+                    return;
+                }
+            }
+            const code_x = win.x + 38;
+            const code_y = win.y + 72;
+            const split_x = win.x + win.w / 2;
+            if (x >= win.x + 14 and x < split_x and y >= code_y and y < win.y + win.h -| 30) {
+                const target_row: usize = @intCast((y - code_y) / 10);
+                const target_column: usize = @intCast((x -| code_x) / 6);
+                var source_start: usize = 0;
+                var row: usize = 0;
+                while (row < target_row and source_start < s.editor_len) : (row += 1) {
+                    const newline = std.mem.indexOfScalar(u8, s.editor_buffer[source_start..s.editor_len], '\n') orelse {
+                        source_start = s.editor_len;
+                        break;
+                    };
+                    source_start += newline + 1;
+                }
+                const line_end = if (source_start < s.editor_len) source_start + (std.mem.indexOfScalar(u8, s.editor_buffer[source_start..s.editor_len], '\n') orelse s.editor_len - source_start) else s.editor_len;
+                editor.moveCursor(source_start + @min(target_column, line_end -| source_start), false);
+                return;
+            }
         }
         if (win.app == .aether_studio and studio_examples_open and x >= win.x + 454 and x < win.x + 634 and y >= win.y + 62 and y < win.y + 122) {
             const row: usize = @intCast((y - (win.y + 62)) / 20);
@@ -2463,6 +2596,11 @@ pub fn drawWindow(index: usize) void {
                 font.drawText(win.x + 16, row_y, number_text, 1, if (is_error_line) canvas.color(220, 65, 65) else muted);
                 font.drawText(code_x, row_y, line[0..@min(line.len, @as(usize, @intCast((win.w / 2 -| 56) / 6)))], 1, if (is_error_line) canvas.color(220, 65, 65) else text);
             }
+            const cursor_cell = studioCompletionCursorCell();
+            const caret_x = code_x + cursor_cell.column * 6;
+            const caret_y = code_y + cursor_cell.row * 10;
+            if (caret_x < split_x -| 4 and caret_y + 8 < win.y + win.h -| 24)
+                canvas.fillRect(caret_x, caret_y, 2, 8, accent);
             font.drawText(split_x + 8, win.y + 58, "App preview", 1, muted);
             const preview_x = split_x + 8;
             const preview_y = win.y + 78;
@@ -2481,6 +2619,20 @@ pub fn drawWindow(index: usize) void {
             font.drawText(preview_x + 8, sdk_y + 103, "Use Examples to load working .aeth starter apps", 1, muted);
             font.drawText(preview_x + 8, sdk_y + 119, "Build & Run opens the compiled app in its own window", 1, muted);
             if (aetherlang.status_len != 0) font.drawText(win.x + 14, win.y + win.h -| 19, aetherlang.status[0..aetherlang.status_len], 1, if (aetherlang.compile_diagnostic_active) canvas.color(220, 65, 65) else muted);
+            const suggestions = studioCompletions();
+            if (s.active_window == @as(i8, @intCast(index)) and suggestions.count != 0) {
+                studio_completion_selected = @min(studio_completion_selected, suggestions.count - 1);
+                const popup = studioCompletionPlacement(win, suggestions);
+                canvas.fillRoundedRect(popup.x, popup.y, popup.width, popup.height, 5, if (s.dark_theme) canvas.color(35, 35, 38) else canvas.color(255, 255, 255));
+                for (suggestions.items[0..suggestions.count], 0..) |item, item_index| {
+                    const row_y = popup.y + 2 + @as(u64, @intCast(item_index)) * popup.row_height;
+                    if (item_index == studio_completion_selected)
+                        canvas.fillRoundedRect(popup.x + 2, row_y, popup.width -| 4, popup.row_height, 3, if (s.dark_theme) canvas.color(63, 63, 68) else canvas.color(226, 235, 250));
+                    const max_chars: usize = @intCast((popup.width -| 16) / 6);
+                    font.drawText(popup.x + 8, row_y + 2, item.label[0..@min(item.label.len, max_chars)], 1, accent);
+                    font.drawText(popup.x + 8, row_y + 12, item.detail[0..@min(item.detail.len, max_chars)], 1, muted);
+                }
+            }
             if (studio_examples_open) {
                 const menu_x = win.x + 454;
                 const menu_y = win.y + 62;

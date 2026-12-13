@@ -828,6 +828,18 @@ pub fn pollKeyboard() bool {
             changed = true;
             continue;
         }
+        const studio_active = s.active_window >= 0 and s.windows[@intCast(s.active_window)].app == .aether_studio;
+        if (editing and studio_active and ctrl and !alt and !extended and code == 0x39) {
+            desktop.showStudioCompletions();
+            changed = true;
+            active_window_only_update = true;
+            continue;
+        }
+        if (editing and studio_active and !extended and code == 0x01 and desktop.dismissStudioCompletions()) {
+            changed = true;
+            active_window_only_update = true;
+            continue;
+        }
         if (!extended and code == 0x01) {
             if (desktop.shortcutRenameActive()) desktop.cancelShortcutRename() else if (s.start_menu_open) s.start_menu_open = false else if (terminal and s.terminal_selection != null) s.terminal_selection = null;
             changed = true;
@@ -893,6 +905,11 @@ pub fn pollKeyboard() bool {
             if (terminal) {
                 var n: u8 = 0;
                 while (n < 4) : (n += 1) insertTerminalChar(' ');
+            } else if (editing and studio_active and !ctrl and !alt and !shift) {
+                if (!desktop.acceptStudioCompletion()) {
+                    const range = editor.selectedRange() orelse .{ .first = s.editor_cursor, .last = s.editor_cursor };
+                    _ = editor.replaceRange(range.first, range.last, "    ");
+                }
             } else if (shift) {
                 desktop.focusPreviousWindow();
             } else {
@@ -1045,6 +1062,11 @@ pub fn pollKeyboard() bool {
             continue;
         }
         if (editing and code == 0x1c) {
+            if (studio_active and desktop.acceptStudioCompletion()) {
+                changed = true;
+                active_window_only_update = true;
+                continue;
+            }
             editor.insert('\n');
             changed = true;
             active_window_only_update = true;
@@ -1058,6 +1080,11 @@ pub fn pollKeyboard() bool {
         }
         if (browsing and address_editing and extended and (code == 0x4b or code == 0x4d)) {
             browser.moveAddressCursor(code == 0x4d);
+            changed = true;
+            active_window_only_update = true;
+            continue;
+        }
+        if (editing and studio_active and extended and (code == 0x48 or code == 0x50) and desktop.moveStudioCompletion(code == 0x48)) {
             changed = true;
             active_window_only_update = true;
             continue;

@@ -33,7 +33,7 @@ AetherOS is an experimental x86-64 operating system with its own UEFI loader, a 
 - Drag files from Explorer into Text Editor, Image Viewer, Media Player, or Zip Tool
 - Visual lock screen (password authentication is not implemented)
 - Ethernet networking and an HTML/CSS browser
-- AetherLang Studio with source diagnostics, working API examples, preview, and Build & Run for `.ath` apps
+- AetherLang Studio with autocomplete, source diagnostics, API examples, preview, and Build & Run for `.ath` apps
 - AetherLang SDK API 3 adds per-task mutable state, mouse/keyboard/timer event handlers, bounded conditionals and repeat blocks, plus per-app filesystem navigation and file operations
 - Built-in Settings, System Info, Users, Network Status, and About apps are authored in `.aeth`, compiled to `.ath`, and embedded in the OS
 - Basic `.sh` scripts with comments and sequential built-in commands

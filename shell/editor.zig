@@ -151,6 +151,26 @@ pub fn insert(ch: u8) void {
     s.editor_dirty = true;
 }
 
+pub fn replaceRange(first: usize, last: usize, replacement: []const u8) bool {
+    if (first > last or last > s.editor_len) return false;
+    const next_len = s.editor_len - (last - first) + replacement.len;
+    if (next_len > s.editor_buffer.len) return false;
+    beginEdit();
+    const old_len = s.editor_len;
+    var source = old_len;
+    while (source > last) {
+        source -= 1;
+        s.editor_buffer[first + replacement.len + source - last] = s.editor_buffer[source];
+    }
+    if (replacement.len != 0) @memcpy(s.editor_buffer[first .. first + replacement.len], replacement);
+    s.editor_len = next_len;
+    if (next_len < old_len) @memset(s.editor_buffer[next_len..old_len], 0);
+    s.editor_cursor = first + replacement.len;
+    s.editor_selection = null;
+    s.editor_dirty = true;
+    return true;
+}
+
 pub fn backspace() void {
     if (deleteSelection()) return;
     if (s.editor_cursor == 0) return;
