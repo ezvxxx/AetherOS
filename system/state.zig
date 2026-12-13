@@ -24,8 +24,6 @@ pub const Window = struct {
     minimized: bool = false,
     maximized: bool = false,
     resizing: bool = false,
-    opacity: u8 = 248,
-    closing: bool = false,
     task_id: u32 = 0,
 };
 // Slots 0..15 belong to built-in apps; 16..23 are independent .ath app windows.
