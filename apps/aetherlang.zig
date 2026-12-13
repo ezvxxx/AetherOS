@@ -7,6 +7,7 @@ const fat32 = @import("../fs/storage.zig");
 const pmm = @import("../memory/pmm.zig");
 const notifications = @import("../system/notifications.zig");
 const usb = @import("../drivers/usb.zig");
+const wifi = @import("../drivers/wifi.zig");
 
 pub const max_artifact = 4096;
 pub const system_info_image = @embedFile("builtin/system_info.ath");
@@ -2304,8 +2305,16 @@ fn drawMemoryInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u1
 
 fn drawDeviceInfo(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16, ty: u16, color: u32) void {
     var line: [120]u8 = undefined;
-    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, "Processor: x86-64");
-    drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, if (state.boot_is_uefi) "Firmware: UEFI" else "Firmware: BIOS");
+    if (wifi.adapters().len != 0) {
+        const adapter = wifi.adapters()[0].device;
+        const summary = std.fmt.bufPrint(&line, "Wi-Fi: {s} adapter detected", .{wifi.vendorName(adapter.vendor_id)}) catch return;
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, summary);
+        const id_line = std.fmt.bufPrint(&line, "PCI {X:0>4}:{X:0>4}; scan/connect driver unavailable", .{ adapter.vendor_id, adapter.device_id }) catch return;
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, id_line);
+    } else {
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty, color, "Wi-Fi: no PCI adapter detected");
+        drawApiText(origin_x, origin_y, clip_w, clip_h, tx, ty +| 16, color, "Network scanning is unavailable");
+    }
     if (usb.controllers().len != 0) {
         const controller = usb.controllers()[0];
         const details = std.fmt.bufPrint(&line, "USB {s} PCI {X}:{X}; {d} connected port(s)", .{ usb.controllerName(controller), controller.vendor_id, controller.device_id, state.usb_connected_ports }) catch return;

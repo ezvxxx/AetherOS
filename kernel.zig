@@ -8,6 +8,7 @@ const mouse = @import("drivers/mouse.zig");
 const rtc = @import("drivers/rtc.zig");
 const ps2 = @import("drivers/ps2.zig");
 const e1000 = @import("drivers/e1000.zig");
+const wifi = @import("drivers/wifi.zig");
 const network = @import("network/stack.zig");
 const dns = @import("network/dns.zig");
 const tls = @import("network/tls.zig");
@@ -107,6 +108,8 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
     pci.init();
     panic_handler.trace("storage: PCI inventory follows");
     panic_handler.trace(pci.describeDevices());
+    wifi.init();
+    panic_handler.trace(wifi.description());
     const sata_disks = ata.init();
     if (sata_disks != 0) {
         panic_handler.trace("storage: AHCI SATA disks detected");
