@@ -15,6 +15,7 @@ const game = @import("game.zig");
 const notifications = @import("../system/notifications.zig");
 const usb = @import("../drivers/usb.zig");
 const audio = @import("../drivers/audio.zig");
+const wifi = @import("../drivers/wifi.zig");
 const aetherlang = @import("../apps/aetherlang.zig");
 const media_player = @import("../apps/media_player.zig");
 const zip_tool = @import("../apps/zip_tool.zig");
@@ -30,6 +31,8 @@ const shortcut_capacity = 12;
 const DesktopMenu = enum { none, background, shortcut, desktop_file, explorer_entry, explorer_background, app_picker };
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
+var quick_settings_open = false;
+var volume_slider_dragging = false;
 var studio_examples_open = false;
 var studio_completion_selected: usize = 0;
 var studio_completion_dismissed = false;
@@ -737,6 +740,7 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
 }
 
 pub fn handleMouseMove(x: u64, y: u64) void {
+    if (volume_slider_dragging) setQuickVolume(x);
     if (explorer_drag_entry != null) {
         if (x > explorer_drag_press_x + 5 or explorer_drag_press_x > x + 5 or y > explorer_drag_press_y + 5 or explorer_drag_press_y > y + 5) explorer_dragged = true;
         if (explorer_dragged) {
@@ -766,6 +770,7 @@ pub fn isShortcutDragging() bool {
 }
 
 pub fn handleMouseRelease(x: u64, y: u64) void {
+    volume_slider_dragging = false;
     if (explorer_drag_entry) |entry| {
         if (explorer_dragged) {
             if (findDropTarget(x, y, explorer_drag_source_window)) |target| {
@@ -1572,6 +1577,24 @@ pub fn handleMousePress(x: u64, y: u64) void {
         return;
     }
     if (renaming_file) return;
+    if (quick_settings_open) {
+        const bounds = quickSettingsBounds();
+        if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
+            const scan_y = bounds.y + 108;
+            if (x >= bounds.x + bounds.w -| 126 and x < bounds.x + bounds.w -| 16 and y >= scan_y and y < scan_y + 30) {
+                notifications.show(wifi.scanResultText(wifi.scan()));
+                return;
+            }
+            const slider_y = bounds.y + 194;
+            if (y >= slider_y -| 8 and y < slider_y + 18) {
+                volume_slider_dragging = true;
+                setQuickVolume(x);
+                return;
+            }
+            return;
+        }
+        quick_settings_open = false;
+    }
     if (s.start_menu_open) {
         const menu_y = s.fb.height -| 732;
         if (x >= 16 and x < 264 and y >= menu_y and y < s.fb.height -| 56) {
@@ -1731,6 +1754,10 @@ pub fn handleMousePress(x: u64, y: u64) void {
 
     const dock_y = s.fb.height -| 54;
     if (y >= dock_y) {
+        if (x >= s.fb.width -| 116) {
+            quick_settings_open = !quick_settings_open;
+            return;
+        }
         if (x < 112) {
             toggleStartMenu();
             return;
@@ -2967,6 +2994,19 @@ pub fn drawDock() void {
         if (s.active_window == @as(i8, @intCast(slot))) canvas.fillRoundedRect(x + 13, dock_y + 48, 12, 3, 2, accent);
     }
 
+    const tray_x = s.fb.width -| 112;
+    const tray_text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(40, 40, 40);
+    const tray_muted = if (s.dark_theme) canvas.color(165, 165, 165) else canvas.color(100, 100, 100);
+    canvas.fillRoundedRect(tray_x, dock_y + 7, 48, 38, 8, if (quick_settings_open) (if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(220, 220, 220)) else panel);
+    canvas.fillRoundedRect(tray_x + 52, dock_y + 7, 54, 38, 8, if (quick_settings_open) (if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(220, 220, 220)) else panel);
+    font.drawTextCentered(tray_x, dock_y + 10, 48, 14, "Wi-Fi", 1, tray_text);
+    font.drawTextCentered(tray_x + 52, dock_y + 10, 54, 14, "Volume", 1, tray_text);
+    var volume_label: [5]u8 = undefined;
+    const volume_text = std.fmt.bufPrint(&volume_label, "{d}%", .{audio.volume()}) catch "--%";
+    font.drawTextCentered(tray_x + 52, dock_y + 28, 54, 12, volume_text, 1, tray_muted);
+
+    if (quick_settings_open) drawQuickSettings();
+
     if (s.start_menu_open) {
         const menu_y = s.fb.height -| 732;
         const menu_outline = if (s.dark_theme) canvas.color(88, 88, 90) else canvas.color(205, 205, 205);
@@ -2991,4 +3031,67 @@ pub fn drawDock() void {
         font.drawText(52, menu_y + 604, "Shut down", 1, if (acpi.canShutdown()) white else muted);
         font.drawText(52, menu_y + 640, "Restart", 1, white);
     }
+}
+
+const QuickSettingsBounds = struct { x: u64, y: u64, w: u64, h: u64 };
+
+fn quickSettingsBounds() QuickSettingsBounds {
+    const w = @min(@as(u64, 300), s.fb.width -| 16);
+    const h: u64 = 260;
+    return .{ .x = s.fb.width -| w -| 8, .y = s.fb.height -| 54 -| h -| 8, .w = w, .h = h };
+}
+
+fn setQuickVolume(mouse_x: u64) void {
+    const bounds = quickSettingsBounds();
+    const left = bounds.x + 22;
+    const width = bounds.w -| 44;
+    if (width == 0) return;
+    const clamped_x = @max(left, @min(mouse_x, left + width));
+    const percent: u8 = @intCast((clamped_x - left) * 100 / width);
+    audio.setVolume(percent);
+}
+
+fn drawQuickSettings() void {
+    const bounds = quickSettingsBounds();
+    const panel = if (s.dark_theme) canvas.color(30, 30, 32) else canvas.color(250, 250, 250);
+    const card = if (s.dark_theme) canvas.color(43, 43, 45) else canvas.color(237, 237, 237);
+    const edge = if (s.dark_theme) canvas.color(82, 82, 84) else canvas.color(205, 205, 205);
+    const text = if (s.dark_theme) canvas.color(242, 242, 242) else canvas.color(36, 36, 36);
+    const muted = if (s.dark_theme) canvas.color(166, 166, 166) else canvas.color(98, 98, 98);
+    const active = if (s.dark_theme) canvas.color(220, 220, 220) else canvas.color(55, 55, 55);
+    canvas.fillRoundedRect(bounds.x, bounds.y, bounds.w, bounds.h, 12, edge);
+    canvas.fillRoundedRect(bounds.x + 1, bounds.y + 1, bounds.w -| 2, bounds.h -| 2, 11, panel);
+    font.drawText(bounds.x + 18, bounds.y + 17, "Quick settings", 1, text);
+
+    canvas.fillRoundedRect(bounds.x + 12, bounds.y + 42, bounds.w -| 24, 100, 8, card);
+    font.drawText(bounds.x + 22, bounds.y + 54, "Wi-Fi", 1, text);
+    if (wifi.adapters().len != 0) {
+        const device = wifi.adapters()[0].device;
+        var details: [64]u8 = undefined;
+        const description = std.fmt.bufPrint(&details, "{s}  PCI {X}:{X}", .{ wifi.vendorName(device.vendor_id), device.vendor_id, device.device_id }) catch "Adapter detected";
+        font.drawText(bounds.x + 22, bounds.y + 75, description, 1, muted);
+        font.drawText(bounds.x + 22, bounds.y + 92, "Nearby network scan unavailable", 1, muted);
+    } else {
+        font.drawText(bounds.x + 22, bounds.y + 75, "No adapter detected", 1, muted);
+        font.drawText(bounds.x + 22, bounds.y + 92, "Nearby network scan unavailable", 1, muted);
+    }
+    const scan_x = bounds.x + bounds.w -| 126;
+    const scan_y = bounds.y + 108;
+    canvas.fillRoundedRect(scan_x, scan_y, 110, 26, 6, active);
+    font.drawTextCentered(scan_x, scan_y + 5, 110, 16, "Scan networks", 1, if (s.dark_theme) canvas.color(30, 30, 32) else canvas.color(250, 250, 250));
+
+    font.drawText(bounds.x + 22, bounds.y + 157, "Volume", 1, text);
+    var volume_label: [5]u8 = undefined;
+    const volume_text = std.fmt.bufPrint(&volume_label, "{d}%", .{audio.volume()}) catch "--%";
+    font.drawText(bounds.x + bounds.w -| 46, bounds.y + 157, volume_text, 1, muted);
+    const slider_x = bounds.x + 22;
+    const slider_w = bounds.w -| 44;
+    const slider_y = bounds.y + 194;
+    canvas.fillRoundedRect(slider_x, slider_y, slider_w, 5, 2, edge);
+    const filled = slider_w * audio.volume() / 100;
+    canvas.fillRoundedRect(slider_x, slider_y, filled, 5, 2, active);
+    canvas.fillRoundedRect(slider_x +| filled -| 5, slider_y -| 4, 13, 13, 6, active);
+
+    const ethernet = if (!s.ethernet_present) "Ethernet: not detected" else if (!s.ethernet_link_up) "Ethernet: disconnected" else if (s.network_configured) "Ethernet: connected" else "Ethernet: getting address";
+    font.drawText(bounds.x + 22, bounds.y + 222, ethernet, 1, muted);
 }

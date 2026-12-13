@@ -6,6 +6,8 @@ pub const Adapter = struct {
     device: pci.Device,
 };
 
+pub const ScanResult = enum { no_adapter, driver_unavailable };
+
 const capacity = 16;
 var inventory: [capacity]Adapter = undefined;
 var count: usize = 0;
@@ -45,4 +47,18 @@ pub fn vendorName(vendor_id: u16) []const u8 {
 pub fn description() []const u8 {
     if (count == 0) return "No PCI Wi-Fi adapter detected";
     return "Wi-Fi adapter detected; scanning/connection driver unavailable";
+}
+
+/// Try to start a scan. PCI discovery is available, but 802.11 scanning needs
+/// a chipset-specific radio driver and is deliberately reported as unavailable
+/// until one is implemented.
+pub fn scan() ScanResult {
+    return if (count == 0) .no_adapter else .driver_unavailable;
+}
+
+pub fn scanResultText(result: ScanResult) []const u8 {
+    return switch (result) {
+        .no_adapter => "No Wi-Fi adapter detected",
+        .driver_unavailable => "Wi-Fi scan needs a chipset driver",
+    };
 }
