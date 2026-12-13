@@ -14,6 +14,21 @@ pub const users_image = @embedFile("builtin/users.ath");
 pub const network_status_image = @embedFile("builtin/network_status.ath");
 pub const about_image = @embedFile("builtin/about.ath");
 pub const settings_image = @embedFile("builtin/settings.ath");
+pub const StudioExample = enum(u8) { hello, files, state_events };
+pub fn studioExampleSource(example: StudioExample) []const u8 {
+    return switch (example) {
+        .hello => @embedFile("../examples/aetherlang/hello.aeth"),
+        .files => @embedFile("../examples/aetherlang/file_workspace.aeth"),
+        .state_events => @embedFile("../examples/aetherlang/state_events.aeth"),
+    };
+}
+pub fn studioExampleFilename(example: StudioExample) []const u8 {
+    return switch (example) {
+        .hello => "hello.aeth",
+        .files => "file_workspace.aeth",
+        .state_events => "state_events.aeth",
+    };
+}
 pub const format_version: u8 = 2;
 pub const api_version: u8 = 3;
 pub const package_header_v2: usize = 57;
@@ -93,6 +108,7 @@ var file_cache_found = false;
 var file_cache_len: usize = 0;
 var package_meta = PackageInfo{};
 var compile_error_line: usize = 0;
+pub var compile_diagnostic_active = false;
 var compile_required_permissions: u32 = 0;
 
 const Op = enum(u8) {
@@ -189,15 +205,28 @@ fn setStatus(message: []const u8) void {
     status = @splat(0);
     status_len = @min(message.len, status.len);
     @memcpy(status[0..status_len], message[0..status_len]);
+    compile_error_line = 0;
+    compile_diagnostic_active = false;
 }
 
 fn setCompileError(line: usize, message: []const u8) void {
     compile_error_line = line;
     const formatted = std.fmt.bufPrint(&status, "Compile error at line {d}: {s}", .{ line, message }) catch {
         setStatus("Compile error; diagnostic was too long");
+        compile_diagnostic_active = true;
+        compile_error_line = line;
         return;
     };
     status_len = formatted.len;
+    compile_diagnostic_active = true;
+}
+
+pub fn diagnosticLine() usize {
+    return compile_error_line;
+}
+
+pub fn setStudioStatus(message: []const u8) void {
+    setStatus(message);
 }
 
 const DirectiveResult = enum { not_directive, ok, invalid };

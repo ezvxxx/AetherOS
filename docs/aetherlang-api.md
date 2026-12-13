@@ -27,6 +27,8 @@ os.clock(32, 66, ink);
 
 Open **AetherLang Studio**, edit a `.aeth` source file, and select **Build**. The output is an `.ath` executable package. You can save it to disk and launch it from Files.
 
+Studio includes source line numbers, highlights the line reported by a compiler error, and has **Examples** for the Hello, File Workspace, and State and Events starter apps. **Preview** renders into the Studio pane; **Build & Run** opens the compiled package in a separate managed app window without requiring it to be saved first. **Build .ath** writes `app.ath` into the current directory.
+
 ## Package declarations
 
 | Declaration | Meaning |

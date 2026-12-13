@@ -39,6 +39,7 @@ const help_menu_items = [_][]const u8{"About AetherOS"};
 const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool, .task_manager, .network_status, .about };
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
+var studio_examples_open = false;
 var shortcuts: [shortcut_capacity]Shortcut = undefined;
 var shortcut_count: usize = 0;
 var desktop_files: [32]fat32.Entry = undefined;
@@ -1235,6 +1236,51 @@ pub fn launchAetherAppFile(name: []const u8, directory: u32) bool {
     return true;
 }
 
+fn runStudioBuild() void {
+    if (!aetherlang.compile(s.editor_buffer[0..s.editor_len])) return;
+    const package = aetherlang.inspectPackage(aetherlang.artifact[0..aetherlang.artifact_len]) orelse {
+        aetherlang.setStudioStatus("Built package failed validation");
+        return;
+    };
+    const name = if (package.name_len == 0) "Aether App" else package.name[0..package.name_len];
+    const pid = aetherlang.startTask(name, aetherlang.artifact[0..aetherlang.artifact_len]) orelse {
+        aetherlang.setStudioStatus("Could not run app: task limit reached");
+        return;
+    };
+    if (!openAetherTaskWindow(pid)) {
+        _ = aetherlang.terminateTask(pid);
+        aetherlang.setStudioStatus("Could not open app window");
+        return;
+    }
+    aetherlang.setStudioStatus("Compiled and launched .ath app in its own window");
+}
+
+fn loadStudioExample(example: aetherlang.StudioExample) void {
+    if (s.editor_dirty and !editor.save()) {
+        aetherlang.setStudioStatus("Save the current source before loading an example");
+        return;
+    }
+    const source = aetherlang.studioExampleSource(example);
+    const filename = aetherlang.studioExampleFilename(example);
+    if (source.len > s.editor_buffer.len or filename.len > s.editor_filename.len) {
+        aetherlang.setStudioStatus("Example does not fit the editor buffer");
+        return;
+    }
+    s.editor_buffer = @splat(0);
+    @memcpy(s.editor_buffer[0..source.len], source);
+    s.editor_len = source.len;
+    s.editor_cursor = source.len;
+    s.editor_selection = null;
+    s.editor_filename = @splat(0);
+    @memcpy(s.editor_filename[0..filename.len], filename);
+    s.editor_filename_len = filename.len;
+    s.editor_directory = s.fs_current_directory;
+    s.editor_dirty = true;
+    editor.clearHistory();
+    studio_examples_open = false;
+    aetherlang.setStudioStatus("Example loaded; save it or build and run it");
+}
+
 fn openAetherTaskWindow(pid: u32) bool {
     for (app_task_first_slot..s.windows.len) |index| {
         const win = &s.windows[index];
@@ -1819,23 +1865,34 @@ pub fn handleMousePress(x: u64, y: u64) void {
             }
             return;
         }
+        if (win.app == .aether_studio and studio_examples_open and x >= win.x + 454 and x < win.x + 634 and y >= win.y + 62 and y < win.y + 122) {
+            const row: usize = @intCast((y - (win.y + 62)) / 20);
+            switch (row) {
+                0 => loadStudioExample(.hello),
+                1 => loadStudioExample(.files),
+                2 => loadStudioExample(.state_events),
+                else => {},
+            }
+            return;
+        }
         if (win.app == .aether_studio and y >= win.y + 32 and y < win.y + 62) {
-            if (x < win.x + 110) {
-                if (editor.save()) aetherlang.status_len = 0 else {
-                    const message = "Source save failed";
-                    @memcpy(aetherlang.status[0..message.len], message);
-                    aetherlang.status_len = message.len;
-                }
-            } else if (x < win.x + 222) {
+            if (x < win.x + 116) {
+                if (editor.save()) aetherlang.setStudioStatus("Source saved") else aetherlang.setStudioStatus("Source save failed");
+            } else if (x < win.x + 224) {
                 if (aetherlang.compile(s.editor_buffer[0..s.editor_len])) {
                     if (!s.fs_mounted or !fat32.writeFileAt(s.fs_current_directory, "app.ath", aetherlang.artifact[0..aetherlang.artifact_len])) {
-                        const message = "Build ok, but app.ath could not be saved";
-                        @memcpy(aetherlang.status[0..message.len], message);
-                        aetherlang.status_len = message.len;
-                    }
+                        aetherlang.setStudioStatus("Build succeeded, but app.ath could not be saved");
+                    } else aetherlang.setStudioStatus("Built and saved app.ath");
                 }
-            } else if (x < win.x + 326) {
-                if (aetherlang.compile(s.editor_buffer[0..s.editor_len])) aetherlang.preview_enabled = true;
+            } else if (x < win.x + 332) {
+                if (aetherlang.compile(s.editor_buffer[0..s.editor_len])) {
+                    aetherlang.preview_enabled = true;
+                    aetherlang.setStudioStatus("Preview updated");
+                }
+            } else if (x < win.x + 450) {
+                runStudioBuild();
+            } else if (x >= win.x + 454 and x < win.x + 570) {
+                studio_examples_open = !studio_examples_open;
             }
             return;
         }
@@ -2383,21 +2440,28 @@ pub fn drawWindow(index: usize) void {
         },
         .aether_studio => {
             const button_y = win.y + 36;
-            const button_x = [_]u64{ win.x + 12, win.x + 122, win.x + 234 };
-            const labels = [_][]const u8{ "Save source", "Build .ath", "Run preview" };
+            const button_x = [_]u64{ win.x + 12, win.x + 120, win.x + 228, win.x + 336, win.x + 454 };
+            const button_w = [_]u64{ 100, 100, 100, 110, 116 };
+            const labels = [_][]const u8{ "Save source", "Build .ath", "Preview", "Build & Run", "Examples" };
             for (button_x, 0..) |bx, i| {
-                canvas.fillRect(bx, button_y, 104, 22, if (s.dark_theme) canvas.color(43, 43, 45) else canvas.color(226, 226, 226));
-                font.drawText(bx + 8, button_y + 8, labels[i], 1, accent);
+                canvas.fillRoundedRect(bx, button_y, button_w[i], 22, 4, if (i == 4 and studio_examples_open) accent else if (s.dark_theme) canvas.color(43, 43, 45) else canvas.color(226, 226, 226));
+                font.drawText(bx + 8, button_y + 8, labels[i], 1, if (i == 4 and studio_examples_open) canvas.color(255, 255, 255) else accent);
             }
             const split_x = win.x + win.w / 2;
-            const code_x = win.x + 18;
+            const code_x = win.x + 38;
             const code_y = win.y + 72;
-            canvas.fillRect(code_x -| 4, code_y -| 4, win.w / 2 -| 18, win.h -| 108, if (s.dark_theme) canvas.color(15, 15, 15) else canvas.color(255, 255, 255));
+            canvas.fillRect(win.x + 14, code_y -| 4, win.w / 2 -| 18, win.h -| 108, if (s.dark_theme) canvas.color(15, 15, 15) else canvas.color(255, 255, 255));
             var lines = std.mem.splitScalar(u8, s.editor_buffer[0..s.editor_len], '\n');
             var row: u64 = 0;
             while (lines.next()) |line| : (row += 1) {
                 if (code_y + row * 10 >= win.y + win.h -| 30) break;
-                font.drawText(code_x, code_y + row * 10, line[0..@min(line.len, @as(usize, @intCast((win.w / 2 -| 32) / 6)))], 1, text);
+                const row_y = code_y + row * 10;
+                const is_error_line = aetherlang.compile_diagnostic_active and row + 1 == aetherlang.diagnosticLine();
+                if (is_error_line) canvas.fillRect(win.x + 14, row_y -| 1, win.w / 2 -| 18, 10, if (s.dark_theme) canvas.color(66, 28, 30) else canvas.color(255, 230, 230));
+                var number_buffer: [8]u8 = undefined;
+                const number_text = std.fmt.bufPrint(&number_buffer, "{d}", .{row + 1}) catch "";
+                font.drawText(win.x + 16, row_y, number_text, 1, if (is_error_line) canvas.color(220, 65, 65) else muted);
+                font.drawText(code_x, row_y, line[0..@min(line.len, @as(usize, @intCast((win.w / 2 -| 56) / 6)))], 1, if (is_error_line) canvas.color(220, 65, 65) else text);
             }
             font.drawText(split_x + 8, win.y + 58, "App preview", 1, muted);
             const preview_x = split_x + 8;
@@ -2409,14 +2473,21 @@ pub fn drawWindow(index: usize) void {
             const sdk_y = preview_y + preview_h + 10;
             canvas.fillRect(preview_x, sdk_y, preview_w, 144, if (s.dark_theme) canvas.color(18, 18, 18) else canvas.color(246, 246, 246));
             font.drawText(preview_x + 8, sdk_y + 7, "AetherLang SDK", 1, accent);
-            font.drawText(preview_x + 8, sdk_y + 23, "const std = @import(\"std\");  const ui = @import(\"ui\");", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 39, "const bg: u32 = 0xf4f6fb;  const title = \"AetherOS\";", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 55, "Modules: std.ui / std.os / std.fs / std.graphics", 1, muted);
-            font.drawText(preview_x + 8, sdk_y + 71, "UI: panel border divider circle label button textField", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 87, "Events: notify copy launch theme write delete", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 103, "OS: info network clock every(ms, message)  FS: list/write", 1, text);
-            font.drawText(preview_x + 8, sdk_y + 119, "Package: background true; Task Manager pauses/resumes", 1, muted);
-            if (aetherlang.status_len != 0) font.drawText(win.x + 14, win.y + win.h -| 19, aetherlang.status[0..aetherlang.status_len], 1, muted);
+            font.drawText(preview_x + 8, sdk_y + 23, "API 3: ui / os / fs / graphics / state", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 39, "UI: label panel button textField roundedPanel", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 55, "State: var u32; number; set/add on click or key", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 71, "Logic: if value == n { }  ·  repeat 1..32", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 87, "OS: info clock devices network  ·  FS: list/read/write", 1, text);
+            font.drawText(preview_x + 8, sdk_y + 103, "Use Examples to load working .aeth starter apps", 1, muted);
+            font.drawText(preview_x + 8, sdk_y + 119, "Build & Run opens the compiled app in its own window", 1, muted);
+            if (aetherlang.status_len != 0) font.drawText(win.x + 14, win.y + win.h -| 19, aetherlang.status[0..aetherlang.status_len], 1, if (aetherlang.compile_diagnostic_active) canvas.color(220, 65, 65) else muted);
+            if (studio_examples_open) {
+                const menu_x = win.x + 454;
+                const menu_y = win.y + 62;
+                canvas.fillRoundedRect(menu_x, menu_y, 180, 60, 5, if (s.dark_theme) canvas.color(38, 38, 40) else canvas.color(255, 255, 255));
+                const examples = [_][]const u8{ "Hello AetherOS", "File Workspace", "State and Events" };
+                for (examples, 0..) |label, i| font.drawText(menu_x + 10, menu_y + 7 + @as(u64, @intCast(i)) * 20, label, 1, text);
+            }
         },
         .aether_runtime => {
             canvas.fillRect(win.x + 8, win.y + 34, win.w -| 16, win.h -| 42, if (s.dark_theme) canvas.color(15, 15, 15) else canvas.color(236, 236, 236));
