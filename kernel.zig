@@ -197,14 +197,9 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
                 panic_handler.trace("ui: first frame presented");
                 frame_trace_pending = false;
             }
-        } else if (clock_changed) {
-            if (state.screen_locked) {
-                desktop.drawDesktop();
-                canvas.presentFrame();
-            } else {
-                desktop.drawTopBar();
-                canvas.presentRegion(0, 0, state.fb.width, 28);
-            }
+        } else if (clock_changed and state.screen_locked) {
+            desktop.drawDesktop();
+            canvas.presentFrame();
         }
         if (state.screenshot_requested) {
             state.screenshot_requested = false;

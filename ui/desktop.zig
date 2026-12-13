@@ -24,20 +24,10 @@ const brand = @import("../graphics/brand.zig");
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
 const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about };
-const finder_enabled = false;
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
 const DesktopMenu = enum { none, background, shortcut, desktop_file, explorer_entry, explorer_background, app_picker };
-const TopMenu = enum { none, file, edit, view, go, window, help };
-var top_menu: TopMenu = .none;
-const file_menu_items = [_][]const u8{ "New Window", "New Folder", "Close Window" };
-const edit_menu_items = [_][]const u8{ "Cut", "Copy", "Paste" };
-const view_menu_items = [_][]const u8{ "Refresh", "Light Theme", "Dark Theme", "Show Desktop" };
-const go_menu_items = [_][]const u8{ "Home", "Desktop", "Computer", "USB Drive", "Eject USB" };
-const window_menu_items = [_][]const u8{ "Files", "Settings", "Terminal", "Text Editor", "System Info", "Browser", "Image Viewer", "Aether Dodge", "Users", "AetherLang Studio", "Aether App", "Media Player", "Zip Tool", "Task Manager", "Network Status", "About AetherOS", "Minimize", "Maximize", "Close" };
-const help_menu_items = [_][]const u8{"About AetherOS"};
-const window_apps = [_]s.App{ .files, .settings, .terminal, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .aether_runtime, .media_player, .zip_tool, .task_manager, .network_status, .about };
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
 var studio_examples_open = false;
@@ -688,115 +678,6 @@ fn installAetherApp(entry: fat32.Entry, source_directory: u32) void {
     if (fat32.writeFileAt(target_directory, name, aetherlang.artifact[0..length])) {
         notifications.show("App installed in Home/Applications");
     } else notifications.show("Could not install this app");
-}
-
-fn navigateToPath(path: []const u8) void {
-    if (!s.fs_mounted or path.len == 0 or path.len > s.fs_current_path.len) return;
-    var directory = fat32.rootCluster();
-    var start: usize = 1;
-    while (start < path.len) {
-        var end = start;
-        while (end < path.len and path[end] != '/') : (end += 1) {}
-        if (end > start) directory = fat32.changeDirectory(directory, path[start..end]) orelse return;
-        start = end + 1;
-    }
-    s.fs_current_directory = directory;
-    s.fs_current_path = @splat(0);
-    @memcpy(s.fs_current_path[0..path.len], path);
-    s.fs_current_path_len = path.len;
-    search.reset();
-    s.scroll_offset = 0;
-    refreshFileViews();
-    launchApp(.files);
-}
-
-fn topMenuItems(menu: TopMenu) []const []const u8 {
-    return switch (menu) {
-        .file => &file_menu_items,
-        .edit => &edit_menu_items,
-        .view => &view_menu_items,
-        .go => &go_menu_items,
-        .window => &window_menu_items,
-        .help => &help_menu_items,
-        .none => &.{},
-    };
-}
-
-fn topMenuX(menu: TopMenu) u64 {
-    return switch (menu) {
-        .file => 12,
-        .edit => 54,
-        .view => 96,
-        .go => 138,
-        .window => 168,
-        .help => 222,
-        .none => 0,
-    };
-}
-
-fn handleTopBarClick(x: u64) void {
-    const labels = [_]TopMenu{ .file, .edit, .view, .go, .window, .help };
-    const starts = [_]u64{ 12, 54, 96, 138, 168, 222 };
-    const widths = [_]u64{ 30, 30, 30, 24, 48, 30 };
-    for (labels, starts, widths) |menu, start, width| {
-        if (x >= start and x < start + width) {
-            top_menu = if (top_menu == menu) .none else menu;
-            return;
-        }
-    }
-    top_menu = .none;
-}
-
-fn activateTopMenuItem(menu: TopMenu, row: usize) void {
-    switch (menu) {
-        .help => notifications.show("AetherOS 64-bit desktop"),
-        .file => switch (row) {
-            0 => launchApp(.files),
-            1 => createFolderIn(s.fs_current_directory),
-            2 => closeActiveWindow(),
-            else => {},
-        },
-        .edit => switch (row) {
-            0 => copyExplorerSelection(true),
-            1 => copyExplorerSelection(false),
-            2 => _ = pasteClipboardInto(s.fs_current_directory),
-            else => {},
-        },
-        .view => switch (row) {
-            0 => refreshFileViews(),
-            1 => s.dark_theme = false,
-            2 => s.dark_theme = true,
-            3 => {
-                for (&s.windows) |*win| {
-                    if (win.open) win.minimized = true;
-                }
-                s.active_window = -1;
-            },
-            else => {},
-        },
-        .go => switch (row) {
-            0 => navigateToPath(s.account_home[0..nameLen(&s.account_home)]),
-            1 => {
-                var path: [96]u8 = undefined;
-                const home = s.account_home[0..nameLen(&s.account_home)];
-                const desktop_path = std.fmt.bufPrint(&path, "{s}/Desktop", .{home}) catch return;
-                navigateToPath(desktop_path);
-            },
-            2 => navigateToPath("/"),
-            3 => selectFilesystemVolume(true),
-            4 => ejectUsbStorage(),
-            else => {},
-        },
-        .window => {
-            if (row < window_apps.len) launchApp(window_apps[row]) else switch (row - window_apps.len) {
-                0 => minimizeActiveWindow(),
-                1 => if (s.active_window >= 0) toggleMaximize(@intCast(s.active_window)),
-                2 => closeActiveWindow(),
-                else => {},
-            }
-        },
-        .none => {},
-    }
 }
 
 pub fn handleMouseRightClick(x: u64, y: u64) void {
@@ -1691,23 +1572,6 @@ pub fn handleMousePress(x: u64, y: u64) void {
         return;
     }
     if (renaming_file) return;
-    if (finder_enabled and y < 28) {
-        handleTopBarClick(x);
-        return;
-    }
-    if (finder_enabled and top_menu != .none) {
-        const items = topMenuItems(top_menu);
-        const popup_x = topMenuX(top_menu);
-        const popup_y: u64 = 28;
-        const popup_w: u64 = 176;
-        if (x >= popup_x and x < popup_x + popup_w and y >= popup_y and y < popup_y + @as(u64, @intCast(items.len)) * 24) {
-            const row: usize = @intCast((y - popup_y) / 24);
-            activateTopMenuItem(top_menu, row);
-            top_menu = .none;
-            return;
-        }
-        top_menu = .none;
-    }
     if (s.start_menu_open) {
         const menu_y = s.fb.height -| 732;
         if (x >= 16 and x < 264 and y >= menu_y and y < s.fb.height -| 56) {
@@ -2731,7 +2595,6 @@ pub fn drawActiveWindow() ?usize {
 }
 
 pub fn drawDesktop() void {
-    if (!finder_enabled) top_menu = .none;
     if (s.screen_locked) {
         drawLockScreen();
         return;
@@ -2750,7 +2613,6 @@ pub fn drawDesktop() void {
     }
     for (order) |index| drawWindow(index);
 
-    if (finder_enabled) drawTopBar();
     drawDesktopMenu();
     drawTaskSwitcher();
 
@@ -2785,41 +2647,6 @@ fn drawLockScreen() void {
 
 pub fn unlockScreen() void {
     s.screen_locked = false;
-}
-
-pub fn drawTopBar() void {
-    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(246, 246, 246);
-    const edge = if (s.dark_theme) canvas.color(66, 66, 68) else canvas.color(214, 214, 214);
-    const ink = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(36, 36, 36);
-    const muted = if (s.dark_theme) canvas.color(190, 190, 192) else canvas.color(88, 88, 88);
-    canvas.fillRect(0, 0, s.fb.width, 28, panel);
-    canvas.fillRect(0, 27, s.fb.width, 1, edge);
-    const menu_labels = [_][]const u8{ "File", "Edit", "View", "Go", "Window", "Help" };
-    const menu_kinds = [_]TopMenu{ .file, .edit, .view, .go, .window, .help };
-    var x: u64 = 14;
-    for (menu_labels, menu_kinds) |label, kind| {
-        if (top_menu == kind) canvas.fillRoundedRect(x -| 4, 2, @as(u64, @intCast(label.len)) * 6 + 8, 24, 4, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(224, 224, 224));
-        font.drawText(x, 10, label, 1, muted);
-        x += @as(u64, @intCast(label.len)) * 6 + 18;
-    }
-    const time_width: u64 = @intCast(s.clock_time_len * 6);
-    const date_width: u64 = @intCast(s.clock_date.len * 6);
-    font.drawText(s.fb.width -| 16 -| time_width, 5, s.clock_time[0..s.clock_time_len], 1, ink);
-    font.drawText(s.fb.width -| 16 -| date_width, 16, &s.clock_date, 1, muted);
-    if (top_menu != .none) {
-        const items = topMenuItems(top_menu);
-        const popup_x = topMenuX(top_menu);
-        const popup_y: u64 = 28;
-        const popup_w: u64 = 176;
-        const popup_h = @as(u64, @intCast(items.len)) * 24;
-        const popup_edge = if (s.dark_theme) canvas.color(80, 80, 82) else canvas.color(190, 190, 190);
-        canvas.fillRoundedRect(popup_x, popup_y, popup_w, popup_h, 6, popup_edge);
-        canvas.fillRoundedRect(popup_x + 1, popup_y + 1, popup_w -| 2, popup_h -| 2, 5, panel);
-        for (items, 0..) |label, index| {
-            const item_y = popup_y + @as(u64, @intCast(index)) * 24;
-            font.drawText(popup_x + 12, item_y + 8, label, 1, ink);
-        }
-    }
 }
 
 fn drawDesktopShortcuts() void {
