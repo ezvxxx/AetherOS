@@ -806,6 +806,12 @@ pub fn pollKeyboard() bool {
             changed = true;
             continue;
         }
+        if (s.keyboard_win_mask != 0 and !extended and code == 0x17) {
+            s.keyboard_win_used = true;
+            desktop.launchApp(.settings);
+            changed = true;
+            continue;
+        }
         if (!extended and code == 0x57) {
             if (s.active_window >= 0) desktop.toggleMaximize(@intCast(s.active_window));
             changed = true;

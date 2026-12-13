@@ -206,7 +206,7 @@ pub fn drawWallpaper() void {
 }
 
 /// A soft, darkened copy of the current wallpaper for the lock screen.
-/// Blur is calculated once at quarter resolution, then scaled smoothly.
+/// Two full-resolution box passes avoid block artifacts from downsampling.
 pub fn drawBlurredWallpaper() void {
     const w: usize = @intCast(s.fb.width);
     const h: usize = @intCast(s.fb.height);
@@ -214,45 +214,49 @@ pub fn drawBlurredWallpaper() void {
     if (blurred_wallpaper == null or blurred_width != w or blurred_height != h) {
         drawWallpaper();
         const original = wallpaper_cache orelse return;
-        const small_w = (w + 3) / 4;
-        const small_h = (h + 3) / 4;
-        const small_mem = vm.allocatePages((small_w * small_h * 4 + 4095) / 4096) orelse return;
-        const small: [*]u32 = @ptrCast(@alignCast(small_mem));
-        for (0..small_h) |y| for (0..small_w) |x| {
-            var sums = [_]u32{ 0, 0, 0 };
-            for (0..9) |ky| for (0..9) |kx| {
-                const px = @min(w - 1, (x * 4 + kx * 4) -| 16);
-                const py = @min(h - 1, (y * 4 + ky * 4) -| 16);
-                const color = original[py * w + px];
-                inline for (0..3) |channel| sums[channel] += (color >> @as(u5, @intCast(channel * 8))) & 255;
-            };
-            small[y * small_w + x] = (sums[0] / 81) | ((sums[1] / 81) << 8) | ((sums[2] / 81) << 16);
-        };
-        const bytes = std.math.mul(usize, w * h, 4) catch return;
-        const memory = vm.allocatePages((bytes + 4095) / 4096) orelse return;
-        const output: [*]u32 = @ptrCast(@alignCast(memory));
+        const count = std.math.mul(usize, w, h) catch return;
+        const bytes = std.math.mul(usize, count, 4) catch return;
+        if (bytes > 128 * 1024 * 1024) return;
+        const temp_memory = vm.allocatePages((bytes + 4095) / 4096) orelse return;
+        const output_memory = vm.allocatePages((bytes + 4095) / 4096) orelse return;
+        const temp: [*]u32 = @ptrCast(@alignCast(temp_memory));
+        const output: [*]u32 = @ptrCast(@alignCast(output_memory));
+        const radius: usize = 12;
+        const divisor: u32 = radius * 2 + 1;
         for (0..h) |y| {
-            const sy = @min(small_h - 1, y / 4);
-            const sy1 = @min(small_h - 1, sy + 1);
-            const fy: u32 = @intCast(y % 4);
+            var sums = [_]u32{ 0, 0, 0 };
+            for (0..radius * 2 + 1) |i| {
+                const x = @min(w - 1, i -| radius);
+                const pixel_value = original[y * w + x];
+                inline for (0..3) |channel| sums[channel] += (pixel_value >> @as(u5, @intCast(channel * 8))) & 255;
+            }
             for (0..w) |x| {
-                const sx = @min(small_w - 1, x / 4);
-                const sx1 = @min(small_w - 1, sx + 1);
-                const fx: u32 = @intCast(x % 4);
-                const a = small[sy * small_w + sx];
-                const b = small[sy * small_w + sx1];
-                const c = small[sy1 * small_w + sx];
-                const d = small[sy1 * small_w + sx1];
-                var result: u32 = 0;
+                temp[y * w + x] = (sums[0] / divisor) | ((sums[1] / divisor) << 8) | ((sums[2] / divisor) << 16);
+                const leaving = original[y * w + (x -| radius)];
+                const entering = original[y * w + @min(w - 1, x + radius + 1)];
                 inline for (0..3) |channel| {
                     const shift: u5 = @intCast(channel * 8);
-                    const value = (((a >> shift) & 255) * (4 - fx) * (4 - fy) +
-                        ((b >> shift) & 255) * fx * (4 - fy) +
-                        ((c >> shift) & 255) * (4 - fx) * fy +
-                        ((d >> shift) & 255) * fx * fy) / 16;
-                    result |= (value * 155 / 255) << shift;
+                    sums[channel] = sums[channel] - ((leaving >> shift) & 255) + ((entering >> shift) & 255);
                 }
-                output[y * w + x] = result;
+            }
+        }
+        for (0..w) |x| {
+            var sums = [_]u32{ 0, 0, 0 };
+            for (0..radius * 2 + 1) |i| {
+                const y = @min(h - 1, i -| radius);
+                const pixel_value = temp[y * w + x];
+                inline for (0..3) |channel| sums[channel] += (pixel_value >> @as(u5, @intCast(channel * 8))) & 255;
+            }
+            for (0..h) |y| {
+                output[y * w + x] = (sums[0] * 155 / (divisor * 255)) |
+                    ((sums[1] * 155 / (divisor * 255)) << 8) |
+                    ((sums[2] * 155 / (divisor * 255)) << 16);
+                const leaving = temp[(y -| radius) * w + x];
+                const entering = temp[@min(h - 1, y + radius + 1) * w + x];
+                inline for (0..3) |channel| {
+                    const shift: u5 = @intCast(channel * 8);
+                    sums[channel] = sums[channel] - ((leaving >> shift) & 255) + ((entering >> shift) & 255);
+                }
             }
         }
         blurred_wallpaper = output;

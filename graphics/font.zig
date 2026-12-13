@@ -7,6 +7,8 @@ const z2d = @import("z2d");
 
 const inter_regular = @embedFile("../assets/fonts/Inter-Regular.ttf");
 const max_glyph_size = 48;
+const clock_glyph_size = 144;
+const clock_cache_capacity = 16;
 const glyph_cache_capacity = 512;
 
 const CachedGlyph = struct {
@@ -19,6 +21,17 @@ const CachedGlyph = struct {
     height: u8 = 0,
     alpha: [max_glyph_size * max_glyph_size]u8 = @splat(0),
 };
+const ClockGlyph = struct {
+    valid: bool = false,
+    codepoint: u21 = 0,
+    size: u8 = 0,
+    advance: u8 = 0,
+    width: u8 = 0,
+    height: u8 = 0,
+    alpha: [clock_glyph_size * clock_glyph_size]u8 = @splat(0),
+};
+var clock_cache: [clock_cache_capacity]ClockGlyph = @splat(.{});
+var clock_cache_cursor: usize = 0;
 
 /// Raster metrics and alpha-mask access used by the freestanding browser
 /// renderer. `out` must have room for `max_glyph_size * max_glyph_size` bytes.
@@ -52,6 +65,8 @@ pub fn loadFontData(bytes: []const u8) bool {
     face = loaded;
     glyph_cache = @splat(.{});
     glyph_cache_cursor = 0;
+    clock_cache = @splat(.{});
+    clock_cache_cursor = 0;
     return true;
 }
 
@@ -149,35 +164,78 @@ pub fn drawTextSized(x: u64, y: u64, text: []const u8, scale: u64, pixel_size: u
     drawBitmapText(x, y, text, scale, ink);
 }
 
-/// Enlarge cached font glyphs for prominent display text such as the clock.
+fn getClockGlyph(active_face: *z2d.font.Font, codepoint: u21, size: u8) ?*const ClockGlyph {
+    for (&clock_cache) |*cached| if (cached.valid and cached.codepoint == codepoint and cached.size == size) return cached;
+    const slot = &clock_cache[clock_cache_cursor];
+    clock_cache_cursor = (clock_cache_cursor + 1) % clock_cache.len;
+    slot.* = .{ .valid = true, .codepoint = codepoint, .size = size };
+    const saved_mark = heap.mark();
+    const allocator = heap.allocator();
+    var surface = z2d.surface.Surface.init(.image_surface_alpha8, allocator, clock_glyph_size, clock_glyph_size) catch {
+        heap.rewind(saved_mark);
+        slot.valid = false;
+        return null;
+    };
+    defer { surface.deinit(allocator); heap.rewind(saved_mark); }
+    const pixel = z2d.Pixel{ .alpha8 = .{ .a = 255 } };
+    const pattern = z2d.Pattern{ .opaque_pattern = .{ .pixel = pixel } };
+    const encoded = encodeUtf8(codepoint);
+    const options: z2d.text.ShowTextOptions = .{ .size = @floatFromInt(size) };
+    const bytes = encoded.bytes[0..encoded.length];
+    const advance = z2d.text.measure(allocator, active_face, bytes, options) catch { slot.valid = false; return null; };
+    z2d.text.show(allocator, &surface, &pattern, active_face, bytes, 4, 0, options) catch { slot.valid = false; return null; };
+    slot.advance = @intFromFloat(@max(1, @min(clock_glyph_size - 1, @ceil(advance))));
+    for (surface.image_surface_alpha8.buf, 0..) |alpha, index| {
+        slot.alpha[index] = alpha.a;
+        if (alpha.a != 0) {
+            const row = index / clock_glyph_size;
+            const column = index % clock_glyph_size;
+            slot.width = @max(slot.width, @as(u8, @intCast(column + 1)));
+            slot.height = @max(slot.height, @as(u8, @intCast(row + 1)));
+        }
+    }
+    return slot;
+}
+
+/// Render clock glyphs from the font outlines at their final pixel size.
 pub fn drawTextLarge(x: u64, y: u64, text: []const u8, factor: u64, ink: u32) void {
     if (factor == 0) return;
     if (face) |*active_face| {
+        const size: u8 = if (factor >= 3) 108 else 72;
         var cursor = x;
         var offset: usize = 0;
         while (offset < text.len) {
             const decoded = decodeUtf8(text[offset..]);
-            const cached = getGlyph(active_face, decoded.codepoint, 42) orelse {
+            const cached = getClockGlyph(active_face, decoded.codepoint, size) orelse {
                 drawBitmapText(cursor, y, text[offset .. offset + decoded.length], factor * 4, ink);
                 cursor += 24 * factor;
                 offset += decoded.length;
                 continue;
             };
             for (0..cached.height) |row| for (0..cached.width) |column| {
-                const alpha = cached.alpha[row * max_glyph_size + column];
+                const alpha = cached.alpha[row * clock_glyph_size + column];
                 if (alpha == 0) continue;
-                for (0..factor) |dy| for (0..factor) |dx| {
-                    blend(cursor + column * factor + dx, y + row * factor + dy, ink, alpha);
-                };
+                blend(cursor + column, y + row, ink, alpha);
             };
-            cursor +|= @as(u64, cached.advance) * factor;
+            cursor +|= cached.advance;
             offset += decoded.length;
         }
     } else drawBitmapText(x, y, text, factor * 4, ink);
 }
 
 pub fn largeTextWidth(text: []const u8, factor: u64) u64 {
-    return if (face == null) textWidth(text, factor * 4) else textWidthSized(text, 1, 42) * factor;
+    if (face) |*active_face| {
+        const size: u8 = if (factor >= 3) 108 else 72;
+        var width: u64 = 0;
+        var offset: usize = 0;
+        while (offset < text.len) {
+            const decoded = decodeUtf8(text[offset..]);
+            width += if (getClockGlyph(active_face, decoded.codepoint, size)) |cached| cached.advance else 24 * factor;
+            offset += decoded.length;
+        }
+        return width;
+    }
+    return textWidth(text, factor * 4);
 }
 
 /// Draws text with a small rightward shear, used for CSS italic/oblique text.
