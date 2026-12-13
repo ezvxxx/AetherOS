@@ -6,6 +6,7 @@ const wifi = @import("wifi.zig");
 const vm = @import("../memory/vm.zig");
 
 const Trb = extern struct { parameter: u64 = 0, status: u32 = 0, control: u32 = 0 };
+const HtcMessageInfo = struct { id: u16, body_len: usize };
 const trb_count = 256;
 const max_ports = 64;
 const max_endpoint_contexts = 32;
@@ -31,6 +32,16 @@ var output_context: [ctx_words * 33]u32 align(64) = @splat(0);
 var ep0_ring: [trb_count]Trb align(64) = @splat(.{});
 var bulk_in_ring: [trb_count]Trb align(64) = @splat(.{});
 var bulk_out_ring: [trb_count]Trb align(64) = @splat(.{});
+var radio_intr_in_ring: [trb_count]Trb align(64) = @splat(.{});
+var radio_intr_out_ring: [trb_count]Trb align(64) = @splat(.{});
+var radio_intr_in_index: usize = 0;
+var radio_intr_in_cycle: u1 = 1;
+var radio_intr_out_index: usize = 0;
+var radio_intr_out_cycle: u1 = 1;
+var radio_buffer: [4096]u8 align(64) = @splat(0);
+var htc_tx_buffer: [512]u8 align(64) = @splat(0);
+var radio_control_ep: u8 = 0;
+var radio_wmi_seq_no: u16 = 0;
 var control_buffer: [4096]u8 align(64) = @splat(0);
 var bulk_buffer: [4096]u8 align(64) = @splat(0);
 var command_index: usize = 0;
@@ -52,6 +63,8 @@ var mass_out_packet: u16 = 512;
 var configuration_value: u8 = 0;
 var storage_blocks: u32 = 0;
 var storage_port: u8 = 0xff;
+var ar9271_ready = false;
+var ar9271_port: u8 = 0xff;
 var attempted_ports: u64 = 0;
 var diagnostic: []const u8 = "xHCI is not initialized";
 var tag: u32 = 1;
@@ -250,32 +263,46 @@ fn enumerateStorage(port: usize) bool {
     // lets the Wi-Fi layer identify a passed-through AR9271 without treating
     // it as a mass-storage device.
     @memset(&control_buffer, 0);
+    var is_ar9271 = false;
     if (controlRequest(0x80, 6, 0x0100, 0, control_buffer[0..18])) {
         const vendor_id = @as(u16, control_buffer[8]) | (@as(u16, control_buffer[9]) << 8);
         const device_id = @as(u16, control_buffer[10]) | (@as(u16, control_buffer[11]) << 8);
-        if (wifi.noteUsbDevice(vendor_id, device_id)) {
+        is_ar9271 = wifi.noteUsbDevice(vendor_id, device_id);
+        if (is_ar9271) {
             if (!wifi.ar9271FirmwareLoaded()) {
-                diagnostic = "Atheros AR9271 detected; uploading radio firmware";
+                diagnostic = "AR9271 detected; configuring radio USB endpoints";
+                if (!configureAr9271Endpoints(port, speed)) return false;
+                diagnostic = "AR9271 endpoints configured; uploading radio firmware";
                 if (!downloadAr9271Firmware()) {
                     diagnostic = "AR9271 firmware upload failed";
                     return false;
                 }
+                // AR9271 firmware starts in place. Keep its USB slot and the
+                // configured endpoints; releasing the slot and expecting a
+                // disconnect/re-enumeration prevents HTC traffic from working.
                 wifi.markAr9271FirmwareLoaded();
-                diagnostic = "AR9271 firmware uploaded; waiting for radio reboot";
-                if (runCommand(0, 0, (10 << 10) | (@as(u32, slot_id) << 24)) == null) {
-                    diagnostic = "AR9271 firmware loaded; xHCI slot release failed";
-                    return false;
+                ar9271_ready = true;
+                ar9271_port = @intCast(port);
+                keep_slot = true;
+                diagnostic = "AR9271 firmware uploaded; waiting for HTC ready message";
+                if (initializeAr9271Htc()) {
+                    wifi.markAr9271HtcReady();
+                    diagnostic = "AR9271 HTC control service ready; probing WMI register transport";
+                    var srev: u32 = 0;
+                    if (wmiReadRegister(0x4020, &srev)) {
+                        wifi.markAr9271RegisterInterfaceReady();
+                        diagnostic = "AR9271 WMI register link active; ath9k radio initialization pending";
+                    } else {
+                        diagnostic = "AR9271 HTC ready but WMI register read failed";
+                    }
                 }
-                slot_id = 0;
-                const port_offset = @as(u64, cap_length) + 0x400 + @as(u64, port) * 0x10;
-                var reboot_wait: usize = 0;
-                while (reboot_wait < timeout_polls and (read32(port_offset) & 1) == 0) : (reboot_wait += 1) asm volatile ("pause");
-                if ((read32(port_offset) & 1) == 0) {
-                    diagnostic = "AR9271 firmware loaded; USB radio did not reappear";
-                    return false;
-                }
-                return enumerateStorage(port);
+                return true;
             }
+            diagnostic = "AR9271 radio already initialized; scan path pending";
+            keep_slot = true;
+            ar9271_ready = true;
+            ar9271_port = @intCast(port);
+            return true;
         }
     }
     // Read the configuration descriptor header, then the full descriptor set.
@@ -366,9 +393,292 @@ fn enumerateStorage(port: usize) bool {
     return true;
 }
 
-/// Load the open AR9271 runtime image through its documented vendor control
-/// requests. The target restarts after the completion request and must be
-/// enumerated again before HTC/WMI scan traffic can be sent.
+/// Configure the four fixed AR9271 HTC pipes before loading its firmware.
+/// USB host implementations use the same endpoint numbering: bulk OUT 1,
+/// bulk IN 2, interrupt IN 3, and interrupt OUT 4.
+fn configureAr9271Endpoints(port: usize, speed: u8) bool {
+    @memset(&control_buffer, 0);
+    if (!controlRequest(0x80, 6, 0x0200, 0, control_buffer[0..9])) {
+        diagnostic = "AR9271 configuration header request failed";
+        return false;
+    }
+    const total_len = @as(usize, control_buffer[2]) | (@as(usize, control_buffer[3]) << 8);
+    if (total_len < 9 or total_len > control_buffer.len or !controlRequest(0x80, 6, 0x0200, 0, control_buffer[0..total_len])) {
+        diagnostic = "AR9271 configuration descriptor is invalid";
+        return false;
+    }
+
+    var configuration: u8 = 0;
+    var radio_interface = false;
+    var found: u8 = 0;
+    var bulk_out_packet: u16 = 0;
+    var bulk_in_packet: u16 = 0;
+    var intr_in_packet: u16 = 0;
+    var intr_out_packet: u16 = 0;
+    var intr_in_interval: u8 = 0;
+    var intr_out_interval: u8 = 0;
+    var off: usize = 0;
+    while (off + 2 <= total_len) {
+        const length: usize = control_buffer[off];
+        if (length < 2 or off + length > total_len) break;
+        const dtype = control_buffer[off + 1];
+        if (dtype == 2 and length >= 9) configuration = control_buffer[off + 5];
+        if (dtype == 4 and length >= 9) {
+            radio_interface = control_buffer[off + 5] == 0xff;
+            if (radio_interface) found = 0;
+        } else if (dtype == 5 and length >= 7 and radio_interface) {
+            const address = control_buffer[off + 2];
+            const transfer_type = control_buffer[off + 3] & 3;
+            const packet = (@as(u16, control_buffer[off + 4]) | (@as(u16, control_buffer[off + 5]) << 8)) & 0x07ff;
+            const interval = control_buffer[off + 6];
+            const endpoint_number = address & 0x0f;
+            const is_in = (address & 0x80) != 0;
+            const valid = switch (address) {
+                0x01 => endpoint_number == 1 and !is_in and transfer_type == 2,
+                0x82 => endpoint_number == 2 and is_in and transfer_type == 2,
+                0x83 => endpoint_number == 3 and is_in and transfer_type == 3 and interval != 0,
+                0x04 => endpoint_number == 4 and !is_in and transfer_type == 3 and interval != 0,
+                else => false,
+            };
+            if (valid and packet != 0) {
+                found |= switch (address) { 0x01 => 1, 0x82 => 2, 0x83 => 4, 0x04 => 8, else => 0 };
+                switch (address) {
+                    0x01 => bulk_out_packet = packet,
+                    0x82 => bulk_in_packet = packet,
+                    0x83 => { intr_in_packet = packet; intr_in_interval = interval; },
+                    0x04 => { intr_out_packet = packet; intr_out_interval = interval; },
+                    else => {},
+                }
+            }
+        }
+        off += length;
+    }
+    if (configuration == 0 or found != 0x0f) {
+        diagnostic = "AR9271 is missing one or more HTC USB endpoints";
+        return false;
+    }
+    if (!controlRequest(0, 9, configuration, 0, &.{})) {
+        diagnostic = "AR9271 SET_CONFIGURATION failed";
+        return false;
+    }
+    @memset(&bulk_in_ring, .{});
+    @memset(&bulk_out_ring, .{});
+    @memset(&radio_intr_in_ring, .{});
+    @memset(&radio_intr_out_ring, .{});
+    bulk_in_index = 0;
+    bulk_out_index = 0;
+    bulk_in_cycle = 1;
+    bulk_out_cycle = 1;
+    radio_intr_in_index = 0;
+    radio_intr_out_index = 0;
+    radio_intr_in_cycle = 1;
+    radio_intr_out_cycle = 1;
+
+    // Build one input context for all four pipes and preserve the addressed
+    // device slot. Endpoint context IDs are derived from USB endpoint number
+    // and direction as required by xHCI.
+    const ids = [_]usize{ 1, 4, 6, 7 };
+    @memset(&input_context, 0);
+    contextWord(&input_context, 0, 1).* = 1;
+    for (ids) |id| contextWord(&input_context, 0, 1).* |= @as(u32, 1) << @intCast(id);
+    contextWord(&input_context, 1, 0).* = (@as(u32, speed) << 20) | (@as(u32, 7) << 27);
+    contextWord(&input_context, 1, 1).* = @as(u32, @intCast(port + 1)) << 16;
+    const intr_interval_in: u8 = if (speed >= 3) intr_in_interval -| 1 else 3;
+    const intr_interval_out: u8 = if (speed >= 3) intr_out_interval -| 1 else 3;
+    setRadioEndpointContext(1, bulk_out_packet, 2, @intFromPtr(&bulk_out_ring), 0);
+    setRadioEndpointContext(4, bulk_in_packet, 6, @intFromPtr(&bulk_in_ring), 0);
+    setRadioEndpointContext(6, intr_in_packet, 7, @intFromPtr(&radio_intr_in_ring), intr_interval_in);
+    setRadioEndpointContext(7, intr_out_packet, 3, @intFromPtr(&radio_intr_out_ring), intr_interval_out);
+    const configured = runCommand(@intFromPtr(&input_context), 0, (12 << 10) | (@as(u32, slot_id) << 24));
+    if (configured == null or ((configured.?.status >> 24) & 0xff) != 1) {
+        diagnostic = "xHCI could not configure AR9271 HTC endpoints";
+        return false;
+    }
+    wifi.markAr9271EndpointsConfigured();
+    return true;
+}
+
+fn setRadioEndpointContext(id: usize, packet: u16, endpoint_type: u32, ring_address: u64, interval: u8) void {
+    contextWord(&input_context, id + 1, 0).* = @as(u32, interval) << 16;
+    contextWord(&input_context, id + 1, 1).* = (@as(u32, packet) << 16) | 3 | (endpoint_type << 3);
+    contextWord(&input_context, id + 1, 2).* = @as(u32, @truncate(ring_address)) | 1;
+    contextWord(&input_context, id + 1, 3).* = @truncate(ring_address >> 32);
+    contextWord(&input_context, id + 1, 4).* = packet;
+}
+
+/// Complete the bootstrap portion of the AR9271 HTC transport. Scanning still
+/// requires the ath9k register/EEPROM initialization and 802.11 receive path.
+fn initializeAr9271Htc() bool {
+    var body: [32]u8 = undefined;
+    const ready_message = receiveHtcMessage(&body) orelse {
+        diagnostic = "AR9271 firmware did not send HTC_READY";
+        return false;
+    };
+    if (ready_message.id != 1 or ready_message.body_len < 6) {
+        diagnostic = "AR9271 HTC_READY payload is truncated";
+        return false;
+    }
+
+    // WMI_CONTROL service (0x0100), downlink endpoint 3, uplink endpoint 4.
+    var connect = [_]u8{ 0x01, 0x00, 0, 0, 3, 4, 0, 0 };
+    if (!sendHtcMessage(2, &connect)) return false;
+    const response = receiveHtcMessage(&body) orelse {
+        diagnostic = "AR9271 WMI_CONTROL connection timed out";
+        return false;
+    };
+    if (response.id != 3 or response.body_len < 8 or readBe16(&body, 0) != 0x0100 or body[2] != 0) {
+        diagnostic = "AR9271 WMI_CONTROL service connection failed";
+        return false;
+    }
+    radio_control_ep = body[3];
+    if (radio_control_ep == 0) {
+        diagnostic = "AR9271 returned an invalid WMI endpoint";
+        return false;
+    }
+
+    // Set bulk transmit credits, then complete HTC setup as the target expects.
+    const pipe_config = [_]u8{ 1, 33 };
+    if (!sendHtcMessage(5, &pipe_config)) return false;
+    const config_response = receiveHtcMessage(&body) orelse {
+        diagnostic = "AR9271 HTC pipe configuration timed out";
+        return false;
+    };
+    if (config_response.id != 6) {
+        diagnostic = "AR9271 HTC pipe configuration was rejected";
+        return false;
+    }
+    if (!sendHtcMessage(4, &.{})) return false;
+    return true;
+}
+
+fn sendHtcMessage(message_id: u16, body: []const u8) bool {
+    const payload_len = body.len + 2;
+    const total_len = payload_len + 8;
+    if (total_len > htc_tx_buffer.len) return false;
+    @memset(&htc_tx_buffer, 0);
+    htc_tx_buffer[0] = 0; // HTC control endpoint.
+    putBe16(&htc_tx_buffer, 2, @intCast(payload_len));
+    putBe16(&htc_tx_buffer, 8, message_id);
+    @memcpy(htc_tx_buffer[10..total_len], body);
+    const sent = radioInterruptTransfer(false, htc_tx_buffer[0..total_len]) orelse {
+        diagnostic = "AR9271 HTC interrupt OUT transfer failed";
+        return false;
+    };
+    if (sent != total_len) {
+        diagnostic = "AR9271 HTC interrupt OUT transfer was short";
+        return false;
+    }
+    return true;
+}
+
+fn receiveHtcMessage(body: []u8) ?HtcMessageInfo {
+    var frame: [512]u8 = undefined;
+    const transferred = radioInterruptTransfer(true, &frame) orelse return null;
+    if (transferred < 10 or frame[0] != 0) return null;
+    const payload_len = readBe16(&frame, 2);
+    if (payload_len < 2 or @as(usize, payload_len) + 8 > transferred) return null;
+    const message_id = readBe16(&frame, 8);
+    const body_len = @as(usize, payload_len) - 2;
+    if (body_len > body.len) return null;
+    @memcpy(body[0..body_len], frame[10 .. 10 + body_len]);
+    return .{ .id = message_id, .body_len = body_len };
+}
+
+/// Send one synchronous WMI control command over the HTC control service and
+/// wait for its matching response sequence number on the interrupt IN pipe.
+fn wmiCommand(command_id: u16, payload: []const u8, response: []u8) bool {
+    const wmi_payload_len = payload.len + 4;
+    const total_len = wmi_payload_len + 8;
+    if (total_len > htc_tx_buffer.len or payload.len > 0xffff - 4) return false;
+    radio_wmi_seq_no +%= 1;
+    @memset(&htc_tx_buffer, 0);
+    htc_tx_buffer[0] = radio_control_ep;
+    putBe16(&htc_tx_buffer, 2, @intCast(wmi_payload_len));
+    putBe16(&htc_tx_buffer, 8, command_id);
+    putBe16(&htc_tx_buffer, 10, radio_wmi_seq_no);
+    @memcpy(htc_tx_buffer[12..total_len], payload);
+    const sent = radioInterruptTransfer(false, htc_tx_buffer[0..total_len]) orelse return false;
+    if (sent != total_len) return false;
+
+    var frame: [512]u8 = undefined;
+    const received = radioInterruptTransfer(true, &frame) orelse return false;
+    if (received < 12 or frame[0] != radio_control_ep) return false;
+    const frame_payload_len = readBe16(&frame, 2);
+    if (frame_payload_len < 4 or @as(usize, frame_payload_len) + 8 > received) return false;
+    if (readBe16(&frame, 8) != command_id or readBe16(&frame, 10) != radio_wmi_seq_no) return false;
+    const response_len = @as(usize, frame_payload_len) - 4;
+    if (response_len > response.len) return false;
+    @memcpy(response[0..response_len], frame[12 .. 12 + response_len]);
+    return true;
+}
+
+/// Read one 32-bit MAC register using AR_WMI_CMD_REG_READ.
+fn wmiReadRegister(address: u32, value: *u32) bool {
+    var request: [4]u8 = undefined;
+    var response: [4]u8 = undefined;
+    putBe32(&request, 0, address);
+    if (!wmiCommand(0x014, &request, &response)) return false;
+    value.* = be32(&response, 0);
+    return true;
+}
+
+fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
+    if (bytes.len == 0 or bytes.len > radio_buffer.len or slot_id == 0) return null;
+    const endpoint_id: u8 = if (input) 6 else 7;
+    const ring = if (input) &radio_intr_in_ring else &radio_intr_out_ring;
+    const index = if (input) &radio_intr_in_index else &radio_intr_out_index;
+    const cycle = if (input) &radio_intr_in_cycle else &radio_intr_out_cycle;
+    if (input) {
+        @memset(radio_buffer[0..bytes.len], 0);
+    } else {
+        @memcpy(radio_buffer[0..bytes.len], bytes);
+    }
+    ring[index.*] = .{ .parameter = @intFromPtr(&radio_buffer), .status = @intCast(bytes.len), .control = (1 << 10) | (1 << 5) | @as(u32, cycle.*) };
+    index.* += 1;
+    if (index.* == trb_count - 1) {
+        ring[index.*] = .{ .parameter = @intFromPtr(ring), .status = 0, .control = (6 << 10) | 2 | @as(u32, cycle.*) };
+        index.* = 0;
+        cycle.* ^= 1;
+    }
+    write32(doorbell_offset + @as(u32, slot_id) * 4, endpoint_id);
+    const event = nextEvent() orelse {
+        diagnostic = "AR9271 interrupt transfer timed out";
+        return null;
+    };
+    if (((event.control >> 10) & 0x3f) != 32 or ((event.control >> 24) & 0xff) != slot_id or ((event.control >> 16) & 0x1f) != endpoint_id) {
+        diagnostic = "AR9271 received an unexpected xHCI event";
+        return null;
+    }
+    const completion = @as(u8, @truncate(event.status >> 24));
+    if (completion != 1) {
+        diagnostic = if (completion == 6) "AR9271 interrupt endpoint stalled" else "AR9271 interrupt transfer failed";
+        return null;
+    }
+    const residual: usize = event.status & 0x00ff_ffff;
+    const actual = if (residual > bytes.len) 0 else bytes.len - residual;
+    if (input and actual != 0) @memcpy(bytes[0..actual], radio_buffer[0..actual]);
+    return actual;
+}
+
+fn putBe16(bytes: []u8, offset: usize, value: u16) void {
+    bytes[offset] = @truncate(value >> 8);
+    bytes[offset + 1] = @truncate(value);
+}
+
+fn putBe32(bytes: []u8, offset: usize, value: u32) void {
+    bytes[offset] = @truncate(value >> 24);
+    bytes[offset + 1] = @truncate(value >> 16);
+    bytes[offset + 2] = @truncate(value >> 8);
+    bytes[offset + 3] = @truncate(value);
+}
+
+fn readBe16(bytes: []const u8, offset: usize) u16 {
+    return (@as(u16, bytes[offset]) << 8) | bytes[offset + 1];
+}
+
+/// Load the AR9271 firmware image through the device's vendor control requests.
+/// Firmware starts in place; the host then performs the HTC/WMI bootstrap on
+/// the already configured interrupt endpoints.
 fn downloadAr9271Firmware() bool {
     const image = wifi.ar9271_firmware;
     var offset: usize = 0;
@@ -504,6 +814,8 @@ fn be32(bytes: []const u8, offset: usize) u32 {
 pub fn init() bool {
     ready = false;
     storage_ready = false;
+    ar9271_ready = false;
+    ar9271_port = 0xff;
     diagnostic = "xHCI: looking for controller";
     const device = blk: {
         for (pci.devices()) |candidate| if (candidate.class == 0x0c and candidate.subclass == 0x03 and candidate.programming_interface == 0x30) break :blk candidate;
@@ -592,6 +904,7 @@ pub fn init() bool {
     for (0..max_usb_ports) |port| if ((read32(op + 0x400 + port * 0x10) & 1) != 0) {
         attempted_ports |= @as(u64, 1) << @intCast(port);
         if (enumerateStorage(port)) {
+            if (ar9271_ready) return true;
             storage_ready = probeCapacity();
             if (storage_ready) {
                 diagnostic = "USB Mass Storage ready (SCSI block size 512)";
@@ -651,6 +964,8 @@ fn releaseStorageSlot() void {
     storage_blocks = 0;
     mass_in_ep = 0;
     mass_out_ep = 0;
+    ar9271_ready = false;
+    ar9271_port = 0xff;
 }
 
 pub fn hasStorage() bool {
@@ -720,6 +1035,12 @@ pub fn pollStorage() bool {
         const connected = (read32(@as(u64, cap_length) + 0x400 + port * 0x10) & 1) != 0;
         if (!connected) {
             if ((attempted_ports & bit) != 0) attempted_ports &= ~bit;
+            if (ar9271_ready and @as(usize, ar9271_port) == port) {
+                releaseStorageSlot();
+                wifi.removeUsbDevice(0x0cf3, 0x9271);
+                diagnostic = "AR9271 USB radio disconnected";
+                changed = true;
+            }
             if (storage_ready and storage_port == port) {
                 releaseStorageSlot();
                 changed = true;
@@ -728,11 +1049,18 @@ pub fn pollStorage() bool {
         }
         if ((attempted_ports & bit) != 0 or storage_ready) continue;
         attempted_ports |= bit;
-        if (enumerateStorage(port) and probeCapacity()) {
-            storage_ready = true;
-            storage_port = @intCast(port);
-            changed = true;
-            break;
+        if (enumerateStorage(port)) {
+            if (ar9271_ready) {
+                changed = true;
+                break;
+            }
+            if (probeCapacity()) {
+                storage_ready = true;
+                storage_port = @intCast(port);
+                changed = true;
+                break;
+            }
+            releaseStorageSlot();
         } else if (slot_id != 0) {
             releaseStorageSlot();
         }
