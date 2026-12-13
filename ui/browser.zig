@@ -619,7 +619,7 @@ fn loadOnce(url: *Url) bool {
         return false;
     }
     panic_report.trace("browser: DNS wait");
-    const dns_deadline = s.uptime() + 1200;
+    const dns_deadline = s.uptime() + dns.max_resolution_ticks;
     var dns_spins: usize = 0;
     while (dns.status() == .pending and s.uptime() < dns_deadline and dns_spins < max_network_spins) : (dns_spins += 1) {
         serviceNetwork();
@@ -627,6 +627,7 @@ fn loadOnce(url: *Url) bool {
     }
     if (dns.status() == .pending) {
         panic_report.trace("browser: DNS timed out");
+        dns.cancel();
         setMessage("DNS timed out. Check Ethernet and DHCP.");
         return false;
     }
@@ -749,12 +750,13 @@ fn fetchResource(url_text: []const u8) ?[]const u8 {
 fn fetchResourceOfType(url_text: []const u8, script: bool) ?[]const u8 {
     const url = parseUrl(url_text) orelse return null;
     if (!dns.start(url.host[0..url.host_len])) return null;
-    const dns_deadline = s.uptime() + 1200;
+    const dns_deadline = s.uptime() + dns.max_resolution_ticks;
     var spins: usize = 0;
     while (dns.status() == .pending and s.uptime() < dns_deadline and spins < max_network_spins) : (spins += 1) {
         serviceNetwork();
         asm volatile ("hlt");
     }
+    if (dns.status() == .pending) dns.cancel();
     const ip = dns.address() orelse return null;
     const socket = net.tcpOpen(0) orelse return null;
     if (!net.tcpConnect(socket, ip, url.port)) {

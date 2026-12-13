@@ -8,6 +8,7 @@ const panic_report = @import("../system/panic.zig");
 const Name = [254]u8;
 const max_packet = 1232;
 const cache_capacity = 8;
+pub const max_resolution_ticks: u64 = 3200;
 
 pub const Status = enum { idle, pending, resolved, failed };
 const CacheEntry = struct {
@@ -311,7 +312,10 @@ pub fn start(host: []const u8) bool {
     }
     if (normalized_len != 0 and normalized[normalized_len - 1] == '.') normalized_len -= 1;
     if (normalized_len == 0) return false;
-    if (status_value == .pending) return equalName(normalized[0..normalized_len], query_name[0..query_name_len]);
+    if (status_value == .pending) {
+        if (equalName(normalized[0..normalized_len], query_name[0..query_name_len])) return true;
+        fail();
+    }
     dns_server_index = if (isZeroAddress(state.ipv4_dns)) 1 else 0;
     if (isZeroAddress(currentServer())) return false;
     query_name = normalized;
@@ -433,6 +437,10 @@ pub fn poll() void {
 
 pub fn status() Status {
     return status_value;
+}
+
+pub fn cancel() void {
+    if (status_value == .pending) fail();
 }
 
 pub fn address() ?[4]u8 {

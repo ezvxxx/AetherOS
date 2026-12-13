@@ -1934,7 +1934,7 @@ fn get32(data: []const u8, offset: usize) u32 {
 pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
     if (!preview_enabled) return;
     const layout = imageLayout(artifact[0..artifact_len]) orelse return;
-    canvas.fillRect(x, y, width, height, canvas.color(255, 255, 255));
+    canvas.fillRect(x, y, width, height, themedSurface(0xffffff));
     var pos = layout.code_start;
     var remaining = layout.instruction_count;
     while (remaining != 0 and pos < artifact_len) : (remaining -= 1) {
@@ -1964,7 +1964,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 if (pos + 9 > artifact_len) return;
                 const tx = get16(&artifact, pos);
                 const ty = get16(&artifact, pos + 2);
-                const color = toColor(get32(&artifact, pos + 4));
+                const color = themedText(get32(&artifact, pos + 4));
                 const slot = artifact[pos + 8];
                 drawNumber(x, y, width, height, tx, ty, color, stateValue(slot));
                 pos += 9;
@@ -1974,7 +1974,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
             @intFromEnum(Op.key_state) => pos += 10,
             @intFromEnum(Op.clear) => {
                 if (pos + 4 > artifact_len) return;
-                canvas.fillRect(x, y, width, height, toColor(get32(&artifact, pos)));
+                canvas.fillRect(x, y, width, height, themedSurface(get32(&artifact, pos)));
                 pos += 4;
             },
             @intFromEnum(Op.rect) => {
@@ -1983,7 +1983,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 const ry = get16(&artifact, pos + 2);
                 const rw = get16(&artifact, pos + 4);
                 const rh = get16(&artifact, pos + 6);
-                const color = toColor(get32(&artifact, pos + 8));
+                const color = themedSurface(get32(&artifact, pos + 8));
                 if (rx < width and ry < height) canvas.fillRect(x + rx, y + ry, @min(@as(u64, rw), width - rx), @min(@as(u64, rh), height - ry), color);
                 pos += 12;
             },
@@ -1993,7 +1993,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 const ry = get16(&artifact, pos + 2);
                 const rw = get16(&artifact, pos + 4);
                 const rh = get16(&artifact, pos + 6);
-                const color = toColor(get32(&artifact, pos + 8));
+                const color = themedSurface(get32(&artifact, pos + 8));
                 drawOutline(x, y, width, height, rx, ry, rw, rh, color);
                 pos += 12;
             },
@@ -2003,7 +2003,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 const y0 = get16(&artifact, pos + 2);
                 const x1 = get16(&artifact, pos + 4);
                 const y1 = get16(&artifact, pos + 6);
-                const color = toColor(get32(&artifact, pos + 8));
+                const color = themedSurface(get32(&artifact, pos + 8));
                 drawLine(x, y, width, height, x0, y0, x1, y1, color);
                 pos += 12;
             },
@@ -2012,7 +2012,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 const cx = get16(&artifact, pos);
                 const cy = get16(&artifact, pos + 2);
                 const radius = get16(&artifact, pos + 4);
-                const color = toColor(get32(&artifact, pos + 6));
+                const color = themedSurface(get32(&artifact, pos + 6));
                 drawCircle(x, y, width, height, cx, cy, radius, color);
                 pos += 10;
             },
@@ -2023,7 +2023,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 const rw = get16(&artifact, pos + 4);
                 const rh = get16(&artifact, pos + 6);
                 const radius = get16(&artifact, pos + 8);
-                const color = toColor(get32(&artifact, pos + 10));
+                const color = themedSurface(get32(&artifact, pos + 10));
                 if (rx < width and ry < height) {
                     const draw_w = @min(@as(u64, rw), width - rx);
                     const draw_h = @min(@as(u64, rh), height - ry);
@@ -2038,7 +2038,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 const by = get16(&artifact, pos + 3);
                 const bw = get16(&artifact, pos + 5);
                 const bh = get16(&artifact, pos + 7);
-                const color = toColor(get32(&artifact, pos + 9));
+                const color = themedSurface(get32(&artifact, pos + 9));
                 const length: usize = artifact[pos + 13];
                 pos += 14;
                 if (pos + length > artifact_len) return;
@@ -2062,7 +2062,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 if (pos + 8 > artifact_len) return;
                 const tx = get16(&artifact, pos);
                 const ty = get16(&artifact, pos + 2);
-                const color = toColor(get32(&artifact, pos + 4));
+                const color = themedText(get32(&artifact, pos + 4));
                 switch (op) {
                     @intFromEnum(Op.system_info) => drawSystemInfo(x, y, width, height, tx, ty, color),
                     @intFromEnum(Op.network_info) => drawNetworkInfo(x, y, width, height, tx, ty, color),
@@ -2079,7 +2079,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 if (pos + 9 > artifact_len) return;
                 const tx = get16(&artifact, pos);
                 const ty = get16(&artifact, pos + 2);
-                const color = toColor(get32(&artifact, pos + 4));
+                const color = themedText(get32(&artifact, pos + 4));
                 const name_len: usize = artifact[pos + 8];
                 pos += 9;
                 if (name_len == 0 or name_len > 63 or pos + name_len > artifact_len) return;
@@ -2090,7 +2090,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 if (pos + 9 > artifact_len) return;
                 const tx = get16(&artifact, pos);
                 const ty = get16(&artifact, pos + 2);
-                const color = toColor(get32(&artifact, pos + 4));
+                const color = themedText(get32(&artifact, pos + 4));
                 const length: usize = artifact[pos + 8];
                 pos += 9;
                 if (pos + length > artifact_len) return;
@@ -2415,4 +2415,35 @@ fn drawFileText(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, tx: u16,
 
 fn toColor(value: u32) u32 {
     return canvas.color(@truncate(value >> 16), @truncate(value >> 8), @truncate(value));
+}
+
+fn themedSurface(value: u32) u32 {
+    const red: u8 = @truncate(value >> 16);
+    const green: u8 = @truncate(value >> 8);
+    const blue: u8 = @truncate(value);
+    const low = @min(red, @min(green, blue));
+    const high = @max(red, @max(green, blue));
+    if (high - low > 28) return toColor(value);
+    const level: u16 = (@as(u16, red) + green + blue) / 3;
+    if (state.dark_theme and level >= 185) {
+        const shade: u8 = @intCast(24 + (255 - level) / 4);
+        return canvas.color(shade, shade, shade);
+    }
+    if (!state.dark_theme and level <= 76) {
+        const shade: u8 = @intCast(240 - level / 8);
+        return canvas.color(shade, shade, shade);
+    }
+    return toColor(value);
+}
+
+fn themedText(value: u32) u32 {
+    const red: u8 = @truncate(value >> 16);
+    const green: u8 = @truncate(value >> 8);
+    const blue: u8 = @truncate(value);
+    const low = @min(red, @min(green, blue));
+    const high = @max(red, @max(green, blue));
+    if (!state.dark_theme or high - low > 28 or high >= 165) return toColor(value);
+    const level: u16 = (@as(u16, red) + green + blue) / 3;
+    const shade: u8 = @intCast(238 - level / 3);
+    return canvas.color(shade, shade, shade);
 }
