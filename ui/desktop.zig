@@ -1568,9 +1568,8 @@ fn dropFileOnWindow(index: usize, entry: fat32.Entry, directory: u32) bool {
 
 pub fn handleMousePress(x: u64, y: u64) void {
     if (s.screen_locked) {
-        const button_x = s.fb.width / 2 -| 90;
-        const button_y = lockButtonY();
-        if (x >= button_x and x < button_x + 180 and y >= button_y and y < button_y + 42) unlockScreen();
+        const avatar_y = lockAvatarY();
+        if (x >= s.fb.width / 2 -| 110 and x < s.fb.width / 2 + 110 and y >= avatar_y -| 12 and y < avatar_y + 125) unlockScreen();
         return;
     }
     if (properties_open) {
@@ -2685,30 +2684,44 @@ fn drawLockScreen() void {
     var time_len: usize = 0;
     while (time_len < s.clock_time_len and s.clock_time[time_len] != ' ') : (time_len += 1) {}
     const clock = s.clock_time[0..time_len];
-    const factor: u64 = if (s.fb.height >= 900) 3 else 2;
+    const factor: u64 = if (s.fb.width >= 900) 3 else 2;
     const clock_width = font.largeTextWidth(clock, factor);
     const clock_x = (s.fb.width -| clock_width) / 2;
-    const clock_y = @max(@as(u64, 30), s.fb.height / 10);
+    const date_y = @max(@as(u64, 28), s.fb.height / 10);
+    var date_buffer: [48]u8 = undefined;
+    const date = lockDate(&date_buffer);
+    font.drawTextCentered(1, date_y + 2, s.fb.width, 24, date, 2, shadow);
+    font.drawTextCentered(0, date_y, s.fb.width, 24, date, 2, white);
+    const clock_y = date_y + 35;
     font.drawTextLarge(clock_x + 2, clock_y + 3, clock, factor, shadow);
+    font.drawTextLarge(clock_x -| 2, clock_y, clock, factor, white);
+    font.drawTextLarge(clock_x -| 1, clock_y, clock, factor, white);
     font.drawTextLarge(clock_x, clock_y, clock, factor, white);
-    const date_y = clock_y + factor * 48 + 15;
-    font.drawTextCentered(1, date_y + 2, s.fb.width, 24, &s.clock_date, 2, shadow);
-    font.drawTextCentered(0, date_y, s.fb.width, 24, &s.clock_date, 2, white);
+    font.drawTextLarge(clock_x + 1, clock_y, clock, factor, white);
+    font.drawTextLarge(clock_x + 2, clock_y, clock, factor, white);
 
-    const avatar_y = lockButtonY() -| 108;
-    const avatar_x = s.fb.width / 2 -| 30;
-    canvas.fillRoundedRect(avatar_x, avatar_y, 60, 60, 30, canvas.color(232, 235, 241));
-    font.drawTextCentered(avatar_x, avatar_y + 5, 60, 48, "A", 3, canvas.color(66, 74, 90));
-    font.drawTextCentered(1, avatar_y + 67, s.fb.width, 20, s.account_name[0..nameLen(&s.account_name)], 2, shadow);
-    font.drawTextCentered(0, avatar_y + 65, s.fb.width, 20, s.account_name[0..nameLen(&s.account_name)], 2, white);
-    const button_x = s.fb.width / 2 -| 90;
-    const button_y = lockButtonY();
-    canvas.fillRoundedRect(button_x, button_y, 180, 42, 21, canvas.color(234, 237, 241));
-    font.drawTextCentered(button_x, button_y, 180, 42, "Unlock", 1, canvas.color(40, 45, 54));
-    font.drawTextCentered(0, button_y + 53, s.fb.width, 16, "Press Enter to unlock", 1, white);
+    const avatar_y = lockAvatarY();
+    const avatar_x = s.fb.width / 2 -| 25;
+    canvas.fillRoundedRect(avatar_x, avatar_y, 50, 50, 25, canvas.color(226, 232, 240));
+    font.drawTextCentered(avatar_x, avatar_y + 4, 50, 42, "A", 2, canvas.color(59, 70, 91));
+    font.drawTextCentered(1, avatar_y + 59, s.fb.width, 18, s.account_name[0..nameLen(&s.account_name)], 1, shadow);
+    font.drawTextCentered(0, avatar_y + 57, s.fb.width, 18, s.account_name[0..nameLen(&s.account_name)], 1, white);
+    font.drawTextCentered(0, avatar_y + 85, s.fb.width, 16, "Press Enter or click to unlock", 1, white);
 }
 
-fn lockButtonY() u64 { return @max(s.fb.height / 2 +| 78, s.fb.height * 68 / 100); }
+fn lockAvatarY() u64 { return s.fb.height * 76 / 100; }
+
+fn lockDate(buffer: *[48]u8) []const u8 {
+    const months = [_][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+    const weekdays = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    const offsets = [_]i32{ 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    const month = s.clock_month;
+    if (month < 1 or month > 12 or s.clock_day < 1) return &s.clock_date;
+    var year: i32 = s.clock_year;
+    if (month < 3) year -= 1;
+    const weekday: usize = @intCast(@mod(year + @divTrunc(year, 4) - @divTrunc(year, 100) + @divTrunc(year, 400) + offsets[month - 1] + s.clock_day, 7));
+    return std.fmt.bufPrint(buffer, "{s}, {s} {d}", .{ weekdays[weekday], months[month - 1], s.clock_day }) catch &s.clock_date;
+}
 
 pub fn unlockScreen() void {
     s.screen_locked = false;
