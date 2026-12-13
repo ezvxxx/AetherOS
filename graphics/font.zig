@@ -149,6 +149,37 @@ pub fn drawTextSized(x: u64, y: u64, text: []const u8, scale: u64, pixel_size: u
     drawBitmapText(x, y, text, scale, ink);
 }
 
+/// Enlarge cached font glyphs for prominent display text such as the clock.
+pub fn drawTextLarge(x: u64, y: u64, text: []const u8, factor: u64, ink: u32) void {
+    if (factor == 0) return;
+    if (face) |*active_face| {
+        var cursor = x;
+        var offset: usize = 0;
+        while (offset < text.len) {
+            const decoded = decodeUtf8(text[offset..]);
+            const cached = getGlyph(active_face, decoded.codepoint, 42) orelse {
+                drawBitmapText(cursor, y, text[offset .. offset + decoded.length], factor * 4, ink);
+                cursor += 24 * factor;
+                offset += decoded.length;
+                continue;
+            };
+            for (0..cached.height) |row| for (0..cached.width) |column| {
+                const alpha = cached.alpha[row * max_glyph_size + column];
+                if (alpha == 0) continue;
+                for (0..factor) |dy| for (0..factor) |dx| {
+                    blend(cursor + column * factor + dx, y + row * factor + dy, ink, alpha);
+                };
+            };
+            cursor +|= @as(u64, cached.advance) * factor;
+            offset += decoded.length;
+        }
+    } else drawBitmapText(x, y, text, factor * 4, ink);
+}
+
+pub fn largeTextWidth(text: []const u8, factor: u64) u64 {
+    return if (face == null) textWidth(text, factor * 4) else textWidthSized(text, 1, 42) * factor;
+}
+
 /// Draws text with a small rightward shear, used for CSS italic/oblique text.
 pub fn drawTextItalicSized(x: u64, y: u64, text: []const u8, scale: u64, pixel_size: u8, ink: u32) void {
     if (text.len == 0 or scale == 0) return;

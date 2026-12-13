@@ -1568,9 +1568,9 @@ fn dropFileOnWindow(index: usize, entry: fat32.Entry, directory: u32) bool {
 
 pub fn handleMousePress(x: u64, y: u64) void {
     if (s.screen_locked) {
-        const button_x = s.fb.width / 2 -| 72;
-        const button_y = s.fb.height / 2 +| 62;
-        if (x >= button_x and x < button_x + 144 and y >= button_y and y < button_y + 40) unlockScreen();
+        const button_x = s.fb.width / 2 -| 90;
+        const button_y = lockButtonY();
+        if (x >= button_x and x < button_x + 180 and y >= button_y and y < button_y + 42) unlockScreen();
         return;
     }
     if (properties_open) {
@@ -2679,21 +2679,36 @@ pub fn drawDesktop() void {
 }
 
 fn drawLockScreen() void {
-    const background = if (s.dark_theme) canvas.color(19, 22, 28) else canvas.color(237, 240, 245);
-    const foreground = if (s.dark_theme) canvas.color(247, 248, 250) else canvas.color(30, 35, 44);
-    const muted = if (s.dark_theme) canvas.color(177, 184, 195) else canvas.color(91, 101, 116);
-    const button = if (s.dark_theme) canvas.color(65, 72, 84) else canvas.color(218, 223, 231);
-    canvas.fillRect(0, 0, s.fb.width, s.fb.height, background);
-    font.drawTextCentered(0, s.fb.height / 2 -| 96, s.fb.width, 20, s.clock_time[0..s.clock_time_len], 2, foreground);
-    font.drawTextCentered(0, s.fb.height / 2 -| 60, s.fb.width, 14, &s.clock_date, 1, muted);
-    font.drawTextCentered(0, s.fb.height / 2 -| 25, s.fb.width, 14, s.account_name[0..nameLen(&s.account_name)], 1, foreground);
-    font.drawTextCentered(0, s.fb.height / 2, s.fb.width, 14, "AetherOS is locked", 1, muted);
-    const button_x = s.fb.width / 2 -| 72;
-    const button_y = s.fb.height / 2 +| 62;
-    canvas.fillRoundedRect(button_x, button_y, 144, 40, 9, button);
-    font.drawTextCentered(button_x, button_y, 144, 40, "Unlock", 1, foreground);
-    font.drawTextCentered(0, button_y + 52, s.fb.width, 12, "Press Enter or click Unlock", 1, muted);
+    const white = canvas.color(255, 255, 255);
+    const shadow = canvas.color(38, 42, 54);
+    bmp.drawBlurredWallpaper();
+    var time_len: usize = 0;
+    while (time_len < s.clock_time_len and s.clock_time[time_len] != ' ') : (time_len += 1) {}
+    const clock = s.clock_time[0..time_len];
+    const factor: u64 = if (s.fb.height >= 900) 3 else 2;
+    const clock_width = font.largeTextWidth(clock, factor);
+    const clock_x = (s.fb.width -| clock_width) / 2;
+    const clock_y = @max(@as(u64, 30), s.fb.height / 10);
+    font.drawTextLarge(clock_x + 2, clock_y + 3, clock, factor, shadow);
+    font.drawTextLarge(clock_x, clock_y, clock, factor, white);
+    const date_y = clock_y + factor * 48 + 15;
+    font.drawTextCentered(1, date_y + 2, s.fb.width, 24, &s.clock_date, 2, shadow);
+    font.drawTextCentered(0, date_y, s.fb.width, 24, &s.clock_date, 2, white);
+
+    const avatar_y = lockButtonY() -| 108;
+    const avatar_x = s.fb.width / 2 -| 30;
+    canvas.fillRoundedRect(avatar_x, avatar_y, 60, 60, 30, canvas.color(232, 235, 241));
+    font.drawTextCentered(avatar_x, avatar_y + 5, 60, 48, "A", 3, canvas.color(66, 74, 90));
+    font.drawTextCentered(1, avatar_y + 67, s.fb.width, 20, s.account_name[0..nameLen(&s.account_name)], 2, shadow);
+    font.drawTextCentered(0, avatar_y + 65, s.fb.width, 20, s.account_name[0..nameLen(&s.account_name)], 2, white);
+    const button_x = s.fb.width / 2 -| 90;
+    const button_y = lockButtonY();
+    canvas.fillRoundedRect(button_x, button_y, 180, 42, 21, canvas.color(234, 237, 241));
+    font.drawTextCentered(button_x, button_y, 180, 42, "Unlock", 1, canvas.color(40, 45, 54));
+    font.drawTextCentered(0, button_y + 53, s.fb.width, 16, "Press Enter to unlock", 1, white);
 }
+
+fn lockButtonY() u64 { return @max(s.fb.height / 2 +| 78, s.fb.height * 68 / 100); }
 
 pub fn unlockScreen() void {
     s.screen_locked = false;

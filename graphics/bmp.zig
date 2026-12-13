@@ -10,6 +10,9 @@ const Image = struct { width: usize, height: usize, top_down: bool, bpp: usize, 
 var wallpaper_cache: ?[*]u32 = null;
 var wallpaper_width: usize = 0;
 var wallpaper_height: usize = 0;
+var blurred_wallpaper: ?[*]u32 = null;
+var blurred_width: usize = 0;
+var blurred_height: usize = 0;
 var loaded_image: ?[*]u8 = null;
 var loaded_image_len: usize = 0;
 var loaded_image_pages: usize = 0;
@@ -200,4 +203,63 @@ pub fn drawWallpaper() void {
     for (@as(usize, @intCast(bounds.top))..@as(usize, @intCast(bounds.bottom))) |row| {
         @memcpy(s.pixels[row * stride + left .. row * stride + right], cache[row * w + left .. row * w + right]);
     }
+}
+
+/// A soft, darkened copy of the current wallpaper for the lock screen.
+/// Blur is calculated once at quarter resolution, then scaled smoothly.
+pub fn drawBlurredWallpaper() void {
+    const w: usize = @intCast(s.fb.width);
+    const h: usize = @intCast(s.fb.height);
+    if (w == 0 or h == 0) return;
+    if (blurred_wallpaper == null or blurred_width != w or blurred_height != h) {
+        drawWallpaper();
+        const original = wallpaper_cache orelse return;
+        const small_w = (w + 3) / 4;
+        const small_h = (h + 3) / 4;
+        const small_mem = vm.allocatePages((small_w * small_h * 4 + 4095) / 4096) orelse return;
+        const small: [*]u32 = @ptrCast(@alignCast(small_mem));
+        for (0..small_h) |y| for (0..small_w) |x| {
+            var sums = [_]u32{ 0, 0, 0 };
+            for (0..9) |ky| for (0..9) |kx| {
+                const px = @min(w - 1, (x * 4 + kx * 4) -| 16);
+                const py = @min(h - 1, (y * 4 + ky * 4) -| 16);
+                const color = original[py * w + px];
+                inline for (0..3) |channel| sums[channel] += (color >> @as(u5, @intCast(channel * 8))) & 255;
+            };
+            small[y * small_w + x] = (sums[0] / 81) | ((sums[1] / 81) << 8) | ((sums[2] / 81) << 16);
+        };
+        const bytes = std.math.mul(usize, w * h, 4) catch return;
+        const memory = vm.allocatePages((bytes + 4095) / 4096) orelse return;
+        const output: [*]u32 = @ptrCast(@alignCast(memory));
+        for (0..h) |y| {
+            const sy = @min(small_h - 1, y / 4);
+            const sy1 = @min(small_h - 1, sy + 1);
+            const fy: u32 = @intCast(y % 4);
+            for (0..w) |x| {
+                const sx = @min(small_w - 1, x / 4);
+                const sx1 = @min(small_w - 1, sx + 1);
+                const fx: u32 = @intCast(x % 4);
+                const a = small[sy * small_w + sx];
+                const b = small[sy * small_w + sx1];
+                const c = small[sy1 * small_w + sx];
+                const d = small[sy1 * small_w + sx1];
+                var result: u32 = 0;
+                inline for (0..3) |channel| {
+                    const shift: u5 = @intCast(channel * 8);
+                    const value = (((a >> shift) & 255) * (4 - fx) * (4 - fy) +
+                        ((b >> shift) & 255) * fx * (4 - fy) +
+                        ((c >> shift) & 255) * (4 - fx) * fy +
+                        ((d >> shift) & 255) * fx * fy) / 16;
+                    result |= (value * 155 / 255) << shift;
+                }
+                output[y * w + x] = result;
+            }
+        }
+        blurred_wallpaper = output;
+        blurred_width = w;
+        blurred_height = h;
+    }
+    const cache = blurred_wallpaper orelse return;
+    const stride: usize = @intCast(s.fb.pitch / 4);
+    for (0..h) |row| @memcpy(s.pixels[row * stride .. row * stride + w], cache[row * w .. row * w + w]);
 }
