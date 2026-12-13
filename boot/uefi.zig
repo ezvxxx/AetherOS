@@ -190,6 +190,13 @@ fn setupPageTables() !u64 {
 
 fn captureMemoryMapAndExit() !void {
     const bs = uefi.system_table.boot_services.?;
+    boot_info.reserved = 0;
+    // Reserve the SIPI page before capturing the final memory map. If firmware
+    // owns it, boot normally with one CPU rather than overwrite firmware data.
+    const trampoline: [*]align(4096) uefi.Page = @ptrFromInt(0x8000);
+    if (bs.allocatePages(.{ .address = trampoline }, .loader_data, 1)) |_| {
+        boot_info.reserved = 1;
+    } else |_| {}
     const sizing = try bs.getMemoryMapInfo();
     const buffer = try bs.allocatePool(.loader_data, (sizing.len + 24) * sizing.descriptor_size);
     const map = try bs.getMemoryMap(buffer);

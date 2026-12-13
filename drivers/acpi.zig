@@ -117,6 +117,18 @@ fn findFadtInRoot(root: u64, signature: []const u8, entry_size: usize) ?u64 {
     return null;
 }
 
+pub fn findTable(signature: []const u8) ?u64 {
+    if (signature.len != 4 or root_table_address == 0) return null;
+    const length = tableLength(root_table_address, if (root_is_xsdt) "XSDT" else "RSDT") orelse return null;
+    const step: usize = if (root_is_xsdt) 8 else 4;
+    var offset: usize = 36;
+    while (offset + step <= length) : (offset += step) {
+        const address = if (root_is_xsdt) read64(root_table_address, offset) else read32(root_table_address, offset);
+        if (tableLength(address, signature) != null) return address;
+    }
+    return null;
+}
+
 fn gasAt(address: u64, offset: usize) Gas {
     return .{
         .space = byteAt(address, offset),

@@ -1,5 +1,7 @@
 const s = @import("../system/state.zig");
 const vm = @import("../memory/vm.zig");
+const smp = @import("../arch/smp.zig");
+const gpu = @import("../drivers/virtio_gpu.zig");
 var cursor_drawn = false;
 var cursor_x: u64 = 0;
 var cursor_y: u64 = 0;
@@ -28,9 +30,10 @@ pub fn presentFrame() void {
     };
     const destination: [*]u32 = @ptrCast(@alignCast(s.fb.address orelse return));
     const pixel_count: usize = @intCast((s.fb.pitch * s.fb.height) / 4);
-    @memcpy(destination[0..pixel_count], source[0..pixel_count]);
+    smp.copy(@as([*]u8, @ptrCast(destination))[0 .. pixel_count * 4], @as([*]const u8, @ptrCast(source))[0 .. pixel_count * 4]);
     cursor_drawn = false;
     presentCursor();
+    gpu.flush(0, 0, s.fb.width, s.fb.height);
 }
 
 pub fn presentRegion(x: u64, y: u64, width: u64, height: u64) void {
@@ -51,6 +54,7 @@ pub fn presentRegion(x: u64, y: u64, width: u64, height: u64) void {
         cursor_drawn = false;
         presentCursor();
     }
+    gpu.flush(x, y, width, height);
 }
 
 /// Update only the small cursor rectangle. Pointer motion no longer redraws or
@@ -73,6 +77,7 @@ pub fn presentCursor() void {
                 destination[index] = source[index];
             }
         }
+        gpu.flush(left, top, cursor_width, cursor_height);
     }
     const saved_pixels = s.pixels;
     s.pixels = destination;
@@ -81,6 +86,7 @@ pub fn presentCursor() void {
     cursor_x = s.mouse_x;
     cursor_y = s.mouse_y;
     cursor_drawn = true;
+    gpu.flush(cursor_x, cursor_y, cursor_width, cursor_height);
 }
 
 pub fn component(value: u8, size: u8, shift: u8) u32 {

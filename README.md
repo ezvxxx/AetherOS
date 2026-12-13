@@ -53,10 +53,10 @@ The ISO is written to `build\aetheros.iso`.
 This uses OVMF UEFI firmware and the data images created by the build script:
 
 ```powershell
-qemu-system-x86_64.exe -machine pc -cpu max -m 1024M `
+qemu-system-x86_64.exe -machine pc -cpu max -smp 4 -m 1024M `
   -drive if=pflash,format=raw,unit=0,readonly=on,file=build/uefi-code.fd `
   -drive if=pflash,format=raw,unit=1,file=build/uefi-vars.fd `
-  -device VGA,edid=on,xres=1920,yres=1080 `
+  -vga none -device virtio-vga,xres=1920,yres=1080 `
   -device qemu-xhci,id=xhci `
   -drive if=none,id=usbdata,file=build/aetheros-usb-data.img,format=raw `
   -device usb-storage,bus=xhci.0,drive=usbdata `
@@ -64,6 +64,12 @@ qemu-system-x86_64.exe -machine pc -cpu max -m 1024M `
   -drive file=build/aether-disk.img,format=raw,if=ide,index=1 `
   -cdrom build/aetheros.iso -boot order=d
 ```
+
+The QEMU command enables four CPUs and the VirtIO GPU 2D driver. Secondary CPUs
+perform parallel framebuffer copies and sleep between jobs. The desktop still
+rasterizes on the CPU; 3D/virgl acceleration and multicore user-process scheduling
+are not implemented. Use `-smp 1` for a single CPU, or replace the two graphics
+options with `-device VGA,edid=on,xres=1920,yres=1080` for GOP/VESA output.
 
 ## Write a small app
 

@@ -1,6 +1,8 @@
 const std = @import("std");
 const s = @import("../system/state.zig");
 const canvas = @import("../graphics/canvas.zig");
+const smp = @import("../arch/smp.zig");
+const virtio_gpu = @import("../drivers/virtio_gpu.zig");
 const font = @import("../graphics/font.zig");
 const fat32 = @import("../fs/storage.zig");
 const pmm = @import("../memory/pmm.zig");
@@ -2316,9 +2318,9 @@ pub fn drawWindow(index: usize) void {
         .system => {
             const value_x = cx + 112;
             font.drawText(cx, cy, "Processor", 1, text);
-            font.drawText(value_x, cy, "x86-64", 1, muted);
+            font.drawTextNumber(value_x, cy, smp.onlineCount(), " CPU(s) online", 0, muted);
             font.drawText(cx, cy + 30, "Graphics", 1, text);
-            font.drawText(value_x, cy + 30, "VESA / GOP framebuffer", 1, muted);
+            font.drawText(value_x, cy + 30, if (virtio_gpu.isActive()) "VirtIO GPU 2D" else "VESA / GOP framebuffer", 1, muted);
             font.drawText(cx, cy + 60, "Memory", 1, text);
             font.drawTextNumber(value_x, cy + 60, pmm.totalMemoryBytes() / (1024 * 1024), " MiB RAM", 0, muted);
             font.drawText(cx, cy + 90, "Display", 1, text);

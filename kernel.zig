@@ -1,5 +1,7 @@
 const std = @import("std");
 const cpu = @import("arch/cpu.zig");
+const smp = @import("arch/smp.zig");
+const virtio_gpu = @import("drivers/virtio_gpu.zig");
 const state = @import("system/state.zig");
 const framebuffer = @import("graphics/framebuffer.zig");
 const boot_protocol = @import("boot/info.zig");
@@ -142,6 +144,8 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
     if (state.usb_controller_count != 0) notifications.show(usb.description());
     keyboard.refreshFilesystemListing();
     panic_handler.trace("ui: keyboard filesystem refresh done");
+    if ((info.reserved & 1) != 0) smp.init();
+    _ = virtio_gpu.init();
     var first_frame = true;
     var frame_trace_pending = true;
     while (true) {

@@ -18,7 +18,7 @@ var count: usize = 0;
 var description_buffer: [4096]u8 = @splat(0);
 var description_len: usize = 0;
 
-fn readConfig(bus: u8, slot: u8, function: u8, offset: u8) u32 {
+pub fn readConfig(bus: u8, slot: u8, function: u8, offset: u8) u32 {
     const address = 0x8000_0000 | (@as(u32, bus) << 16) | (@as(u32, slot) << 11) |
         (@as(u32, function) << 8) | (@as(u32, offset) & 0xfc);
     io.out32(0x0cf8, address);

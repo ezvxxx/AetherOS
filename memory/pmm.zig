@@ -24,7 +24,7 @@ pub fn init(entries: []const boot.MemoryRegion) bool {
         if (region_count >= regions.len) break;
         if (entry.kind != 0 or entry.length < page_size) continue;
         if (entry.base >= mapped_physical_limit) continue;
-        const start = (entry.base + page_size - 1) & ~(page_size - 1);
+        const start = @max(0x100000, (entry.base + page_size - 1) & ~(page_size - 1));
         const raw_end = entry.base + entry.length;
         const end = @min(raw_end, mapped_physical_limit) & ~(page_size - 1);
         if (end <= start) continue;

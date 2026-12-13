@@ -17,6 +17,9 @@ $InterruptObject = Join-Path $Build "interrupt_stubs.o"
 if ($LASTEXITCODE -ne 0) { throw "Could not assemble x86-64 interrupt stubs." }
 
 $Mp3Object = Join-Path $Build "aether_mp3.o"
+$SmpObject = Join-Path $Build "ap_trampoline.o"
+& $Zig build-obj (Join-Path $Root "arch\ap_trampoline.S") -target x86_64-freestanding-none ("-femit-bin=" + $SmpObject)
+if ($LASTEXITCODE -ne 0) { throw "Could not assemble AP trampoline." }
 & $Zig build-obj (Join-Path $Root "third_party\minimp3\aether_mp3.c") `
     -target x86_64-freestanding-none -O ReleaseFast -fno-builtin `
     ("-I" + (Join-Path $Root "third_party\minimp3")) `
@@ -37,7 +40,7 @@ foreach ($source in Get-ChildItem $H264Native -Filter "*.c" | Sort-Object Name) 
     $H264Objects += $object
 }
 
-& $Zig build-exe $InterruptObject $Mp3Object $H264Objects `
+& $Zig build-exe $InterruptObject $SmpObject $Mp3Object $H264Objects `
     -target x86_64-freestanding-none -mcmodel=kernel -mno-red-zone `
     -O ReleaseFast -fstrip -fentry=_start `
     ("-T" + (Join-Path $Root "linker.ld")) `
@@ -168,7 +171,7 @@ if ((Test-Path -LiteralPath $ovmfCode) -and (Test-Path -LiteralPath $ovmfVars)) 
     # Start with clean firmware NVRAM. A stale BootOrder/Boot#### entry can
     # send OVMF to its shell instead of the freshly built removable-media ISO.
     Copy-Item -LiteralPath $ovmfVars -Destination $varsCopy -Force
-    Write-Host "Run: qemu-system-x86_64.exe -machine pc -cpu max -boot order=d -drive if=pflash,format=raw,unit=0,readonly=on,file=build/uefi-code.fd -drive if=pflash,format=raw,unit=1,file=build/uefi-vars.fd -m 1024M -device VGA,edid=on,xres=1920,yres=1080 -device qemu-xhci,id=xhci -drive if=none,id=usbdata,file=build/aetheros-usb-data.img,format=raw -device usb-storage,bus=xhci.0,drive=usbdata -drive file=build/aether-disk-ext2.img,format=raw,if=ide,index=0 -drive file=build/aether-disk.img,format=raw,if=ide,index=1 -netdev user,id=net0 -device e1000,netdev=net0 -cdrom build/aetheros.iso"
+    Write-Host "Run: qemu-system-x86_64.exe -machine pc -cpu max -smp 4 -boot order=d -drive if=pflash,format=raw,unit=0,readonly=on,file=build/uefi-code.fd -drive if=pflash,format=raw,unit=1,file=build/uefi-vars.fd -m 1024M -vga none -device virtio-vga,xres=1920,yres=1080 -device qemu-xhci,id=xhci -drive if=none,id=usbdata,file=build/aetheros-usb-data.img,format=raw -device usb-storage,bus=xhci.0,drive=usbdata -drive file=build/aether-disk-ext2.img,format=raw,if=ide,index=0 -drive file=build/aether-disk.img,format=raw,if=ide,index=1 -netdev user,id=net0 -device e1000,netdev=net0 -cdrom build/aetheros.iso"
 } else {
     Write-Host "Run with OVMF using -drive if=pflash (not -bios), adding its code and writable vars images as units 0 and 1."
 }

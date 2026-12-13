@@ -19,7 +19,7 @@ pub const BootInfo = extern struct {
     green_mask_shift: u8,
     blue_mask_size: u8,
     blue_mask_shift: u8,
-    reserved: u8,
+    reserved: u8, // Bit 0: loader reserved physical 0x8000 for the AP trampoline.
     memory_region_count: u16,
     hhdm_offset: u64,
     acpi_rsdp: u64,
