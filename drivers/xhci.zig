@@ -913,7 +913,13 @@ fn initializeAr9271Radio() bool {
         diagnostic = "AR9271 EEPROM receive calibration failed";
         return false;
     }
-    if (!tuneAr9271Channel(1)) {
+    if (!acquireAr9271RfBus()) {
+        diagnostic = "AR9271 could not acquire the initial RF bus";
+        return false;
+    }
+    const initial_channel_tuned = tuneAr9271Channel(1);
+    const initial_rf_bus_released = releaseAr9271RfBus();
+    if (!initial_channel_tuned or !initial_rf_bus_released) {
         diagnostic = "AR9271 could not tune its initial receive channel";
         return false;
     }
@@ -1030,7 +1036,55 @@ fn tuneAr9271Channel(channel: u8) bool {
     if (!wmiReadRegister(0x9874, &synth_control)) return false; // AR_PHY_SYNTH_CONTROL
     synth_control &= 0xc000_0000;
     synth_control |= (1 << 29) | (1 << 28) | channel_select; // 2 GHz fractional mode
-    return wmiWriteRegister(0x9874, synth_control);
+    if (!wmiWriteRegister(0x9874, synth_control)) return false;
+    return setAr9271DeltaSlope(frequency_mhz);
+}
+
+/// Keep OFDM timing aligned to the synthesizer frequency, as ath9k does on
+/// every channel change. This is required even though the scan only receives.
+fn setAr9271DeltaSlope(frequency_mhz: u32) bool {
+    if (frequency_mhz == 0) return false;
+    const coefficient: u32 = 0x6400_0000 / frequency_mhz;
+    const full = ar9271DeltaSlopeValues(coefficient);
+    const half = ar9271DeltaSlopeValues((9 * coefficient) / 10);
+    const timing3 = ((full.mantissa << 17) & 0xfffe_0000) |
+        ((full.exponent << 13) & 0x0001_e000);
+    if (!wmiModifyRegister(0x9814, timing3, 0xfffe_0000 | 0x0001_e000)) return false;
+    const half_gi = ((half.mantissa << 4) & 0x0007_fff0) | (half.exponent & 0xf);
+    return wmiModifyRegister(0x99d0, half_gi, 0x0007_fff0 | 0x0000_000f);
+}
+
+fn ar9271DeltaSlopeValues(coefficient: u32) struct { mantissa: u32, exponent: u32 } {
+    const msb: u32 = 31 - @as(u32, @clz(coefficient));
+    const exponent: u32 = 14 - (msb - 24);
+    const rounded = coefficient + (@as(u32, 1) << @intCast(24 - exponent - 1));
+    return .{
+        .mantissa = rounded >> @intCast(24 - exponent),
+        .exponent = exponent - 16,
+    };
+}
+
+/// Acquire the analog PHY bus before programming the RF synthesizer. The RF
+/// grant is polled with a bounded timeout; a failure never leaves RX stopped
+/// or leaves the host holding the bus indefinitely.
+fn acquireAr9271RfBus() bool {
+    if (!wmiWriteRegister(0x997c, 1)) return false; // AR_PHY_RFBUS_REQ_EN
+    if (waitAr9271Register(0x9c20, 1, 1)) return true; // AR_PHY_RFBUS_GRANT_EN
+    _ = wmiWriteRegister(0x997c, 0);
+    return false;
+}
+
+fn releaseAr9271RfBus() bool {
+    var rx_delay: u32 = 0;
+    if (!wmiReadRegister(0x9914, &rx_delay)) {
+        _ = wmiWriteRegister(0x997c, 0);
+        return false;
+    }
+    // ath9k waits RX_DELAY / 10 plus the base activation delay before release.
+    const delay_ticks: u64 = @max(1, ((rx_delay & 0x3fff) / 10 + 100 + 9_999) / 10_000);
+    const settled = waitAr9271Ticks(delay_ticks);
+    const released = wmiWriteRegister(0x997c, 0);
+    return settled and released;
 }
 
 /// Switch the active receive channel in firmware order. The RX engine is
@@ -1042,11 +1096,13 @@ fn switchAr9271ReceiveChannel(channel: u8) bool {
         _ = wmiStartReceive();
         return false;
     }
-    if (!tuneAr9271Channel(channel)) {
+    if (!acquireAr9271RfBus()) {
         _ = wmiStartReceive();
         return false;
     }
-    if (!waitAr9271Ticks(1)) {
+    const tuned = tuneAr9271Channel(channel);
+    const released = releaseAr9271RfBus();
+    if (!tuned or !released) {
         _ = wmiStartReceive();
         return false;
     }
