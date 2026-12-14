@@ -26,9 +26,19 @@ pub const AccessPoint = struct {
 pub const Security = enum { open, wep, wpa, wpa2, wpa3, mixed, unknown };
 pub const FrameResult = enum { added, updated, ignored, malformed };
 
+pub const Ar9271EepromInfo = struct {
+    mac: [6]u8,
+    version: u16,
+    rx_mask: u8,
+    tx_mask: u8,
+    tx_gain_type: u8,
+    word_count: u16,
+};
+
 const capacity = 16;
 const access_point_capacity = 64;
 const rx_stream_capacity = 8192;
+const ar9271_eeprom_capacity = 192;
 var inventory: [capacity]Adapter = undefined;
 var count: usize = 0;
 var access_point_inventory: [access_point_capacity]AccessPoint = undefined;
@@ -40,6 +50,9 @@ var ar9271_runtime_endpoints_ready = false;
 var ar9271_htc_ready = false;
 var ar9271_register_interface_ready = false;
 var ar9271_eeprom_ready = false;
+var ar9271_eeprom_words: [ar9271_eeprom_capacity]u16 = @splat(0);
+var ar9271_eeprom_word_count: usize = 0;
+var ar9271_eeprom_info: ?Ar9271EepromInfo = null;
 
 /// Refresh the wireless PCI inventory after `pci.init()`.
 pub fn init() void {
@@ -50,6 +63,8 @@ pub fn init() void {
     ar9271_htc_ready = false;
     ar9271_register_interface_ready = false;
     ar9271_eeprom_ready = false;
+    ar9271_eeprom_word_count = 0;
+    ar9271_eeprom_info = null;
     for (pci.devices()) |device| {
         // PCI class 02h, subclass 80h is the standard "other network
         // controller" class used by many WLAN adapters. Do not mislabel
@@ -94,6 +109,9 @@ pub fn resetAr9271State() void {
     ar9271_htc_ready = false;
     ar9271_register_interface_ready = false;
     ar9271_eeprom_ready = false;
+    ar9271_eeprom_word_count = 0;
+    ar9271_eeprom_info = null;
+    @memset(&ar9271_eeprom_words, 0);
     clearAccessPoints();
 }
 
@@ -111,6 +129,56 @@ pub fn markAr9271RegisterInterfaceReady() void {
 
 pub fn markAr9271EepromReady() void {
     ar9271_eeprom_ready = true;
+}
+
+/// Validate and retain the 4-Kbit AR9271 EEPROM image after endian
+/// normalization. The first header words follow the ath9k 4k EEPROM layout.
+pub fn acceptAr9271Eeprom(words: []const u16) bool {
+    if (words.len < 16 or words.len > ar9271_eeprom_words.len) return false;
+    const byte_length = words[0];
+    if (byte_length < 32 or byte_length > words.len * 2 or (byte_length & 1) != 0) return false;
+    const count_words: usize = byte_length / 2;
+    if (count_words > words.len) return false;
+
+    var checksum: u16 = 0;
+    for (words[0..count_words]) |word| checksum ^= word;
+    if (checksum != 0xffff) return false;
+
+    const version = words[2];
+    if ((version >> 12) != 0x0e or (version & 0x0fff) < 1) return false;
+    const op_flags: u8 = @truncate(words[3]);
+    if ((op_flags & 0x02) == 0) return false; // AR9271 2.4 GHz capability.
+
+    var mac: [6]u8 = undefined;
+    for (0..3) |i| {
+        mac[i * 2] = @truncate(words[6 + i]);
+        mac[i * 2 + 1] = @truncate(words[6 + i] >> 8);
+    }
+    if ((mac[0] & 1) != 0 or std.mem.allEqual(u8, &mac, 0) or std.mem.allEqual(u8, &mac, 0xff)) return false;
+
+    const masks = words[9];
+    const rx_mask: u8 = @truncate(masks);
+    const tx_mask: u8 = @truncate(masks >> 8);
+    const tx_gain_type: u8 = @truncate(words[15] >> 8);
+    if (rx_mask == 0 or tx_mask == 0 or tx_gain_type > 1) return false;
+
+    @memset(&ar9271_eeprom_words, 0);
+    @memcpy(ar9271_eeprom_words[0..count_words], words[0..count_words]);
+    ar9271_eeprom_word_count = count_words;
+    ar9271_eeprom_info = .{
+        .mac = mac,
+        .version = version,
+        .rx_mask = rx_mask,
+        .tx_mask = tx_mask,
+        .tx_gain_type = tx_gain_type,
+        .word_count = @intCast(count_words),
+    };
+    ar9271_eeprom_ready = true;
+    return true;
+}
+
+pub fn ar9271EepromInfo() ?Ar9271EepromInfo {
+    return ar9271_eeprom_info;
 }
 
 pub fn removeUsbDevice(vendor_id: u16, device_id: u16) void {

@@ -304,16 +304,8 @@ fn enumerateStorage(port: usize) bool {
                     if (wmiReadRegister(0x4020, &srev)) {
                         wifi.markAr9271RegisterInterfaceReady();
                         diagnostic = "AR9271 WMI register link active; validating EEPROM";
-                        var eeprom_magic: u16 = 0;
-                        if (wmiReadEepromWord(0, &eeprom_magic)) {
-                            if (eeprom_magic == 0xa55a) {
-                                wifi.markAr9271EepromReady();
-                                diagnostic = "AR9271 EEPROM passed the A55A validity check; radio calibration pending";
-                            } else {
-                                diagnostic = "AR9271 EEPROM is present but has an invalid A55A marker";
-                            }
-                        } else {
-                            diagnostic = "AR9271 EEPROM read failed or timed out";
+                        if (readAndValidateAr9271Eeprom()) {
+                            diagnostic = "AR9271 EEPROM validated; radio calibration pending";
                         }
                     } else {
                         diagnostic = "AR9271 HTC ready but WMI register read failed";
@@ -413,6 +405,53 @@ fn enumerateStorage(port: usize) bool {
     }
     diagnostic = "USB Mass Storage BOT endpoints configured";
     keep_slot = true;
+    return true;
+}
+
+/// Read and validate the complete AR9271 4-kbit EEPROM image through the
+/// firmware register window. Parsing/calibration is performed by the Wi-Fi
+/// layer; no radio writes are issued until this succeeds.
+fn readAndValidateAr9271Eeprom() bool {
+    var marker: u16 = 0;
+    if (!wmiReadEepromWord(0, &marker)) {
+        diagnostic = "AR9271 EEPROM marker read failed";
+        return false;
+    }
+    const swapped = marker == 0x5aa5;
+    if (marker != 0xa55a and !swapped) {
+        diagnostic = "AR9271 EEPROM has an invalid validity marker";
+        return false;
+    }
+
+    var byte_length: u16 = 0;
+    if (!wmiReadEepromWord(64, &byte_length)) {
+        diagnostic = "AR9271 EEPROM image length read failed";
+        return false;
+    }
+    if (swapped) byte_length = @byteSwap(byte_length);
+    if (byte_length < 32 or byte_length > 384 or (byte_length & 1) != 0) {
+        diagnostic = "AR9271 EEPROM image length is invalid";
+        return false;
+    }
+    const word_count: usize = byte_length / 2;
+    if (word_count > 192) {
+        diagnostic = "AR9271 EEPROM image exceeds supported size";
+        return false;
+    }
+
+    var image: [192]u16 = undefined;
+    for (0..word_count) |index| {
+        var word: u16 = 0;
+        if (!wmiReadEepromWord(@intCast(64 + index), &word)) {
+            diagnostic = "AR9271 EEPROM image read failed";
+            return false;
+        }
+        image[index] = if (swapped) @byteSwap(word) else word;
+    }
+    if (!wifi.acceptAr9271Eeprom(image[0..word_count])) {
+        diagnostic = "AR9271 EEPROM checksum or calibration header is invalid";
+        return false;
+    }
     return true;
 }
 
