@@ -942,6 +942,10 @@ fn initializeAr9271Radio() bool {
         diagnostic = "AR9271 carrier-leakage/offset calibration failed";
         return false;
     }
+    if (!loadAr9271InitialNoiseFloor()) {
+        diagnostic = "AR9271 initial noise-floor load did not complete";
+        return false;
+    }
     if (!wmiAthInit()) {
         diagnostic = "AR9271 ATH_INIT failed";
         return false;
@@ -1265,6 +1269,23 @@ fn wmiStartReceive() bool {
 fn startAr9271NoiseFloorCalibration() bool {
     if (!wmiModifyRegister(ar9271_agc_control, ar9271_agc_enable_nf, ar9271_agc_no_update_nf)) return false;
     return wmiModifyRegister(ar9271_agc_control, ar9271_agc_nf, 0);
+}
+
+/// Seed the AR9271 CCA noise floor with its ath9k nominal 2.4 GHz value,
+/// request the hardware to load it, wait for the self-clearing NF bit, then
+/// restore the normal -50 dBm calibration ceiling for subsequent updates.
+fn loadAr9271InitialNoiseFloor() bool {
+    const cca_register: u32 = 0x9864;
+    var cca: u32 = 0;
+    if (!wmiReadRegister(cca_register, &cca)) return false;
+    const nominal_nf: i32 = -118;
+    const encoded_nf = (@as(u32, @bitCast(nominal_nf)) << 1) & 0x1ff;
+    if (!wmiWriteRegister(cca_register, (cca & ~@as(u32, 0x1ff)) | encoded_nf)) return false;
+    if (!wmiModifyRegister(ar9271_agc_control, 0, ar9271_agc_enable_nf | ar9271_agc_no_update_nf) or
+        !wmiModifyRegister(ar9271_agc_control, ar9271_agc_nf, 0)) return false;
+    if (!waitAr9271Register(ar9271_agc_control, ar9271_agc_nf, 0)) return false;
+    const max_calibration_ceiling = (@as(u32, @bitCast(@as(i32, -50))) << 1) & 0x1ff;
+    return wmiModifyRegister(cca_register, max_calibration_ceiling, 0x1ff);
 }
 
 fn wmiStopReceive() bool {
