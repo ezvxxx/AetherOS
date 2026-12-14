@@ -16,6 +16,10 @@ const max_endpoint_contexts = 32;
 const event_count = 256;
 const ctx_words = 16;
 const timeout_polls = 20_000_000;
+const ar9271_agc_control = 0x9860;
+const ar9271_agc_nf = 0x0000_0002;
+const ar9271_agc_enable_nf = 0x0000_8000;
+const ar9271_agc_no_update_nf = 0x0002_0000;
 
 var ready = false;
 var storage_ready = false;
@@ -943,6 +947,10 @@ fn initializeAr9271Radio() bool {
         diagnostic = "AR9271 monitor receive filters could not be configured";
         return false;
     }
+    if (!startAr9271NoiseFloorCalibration()) {
+        diagnostic = "AR9271 could not start receive noise-floor calibration";
+        return false;
+    }
     return true;
 }
 
@@ -1112,7 +1120,8 @@ fn switchAr9271ReceiveChannel(channel: u8) bool {
         _ = wmiStartReceive();
         return false;
     }
-    return wmiStartReceive();
+    if (!wmiStartReceive()) return false;
+    return startAr9271NoiseFloorCalibration();
 }
 
 /// Start a passive scan on 2.4 GHz channels 1..13. Channel dwell is scheduled
@@ -1188,6 +1197,15 @@ fn wmiStartReceive() bool {
     var response: [8]u8 = undefined;
     var response_len: usize = 0;
     return wmiCommand(0x00c, &.{}, &response, &response_len); // WMI_START_RECV_CMDID
+}
+
+/// Start an updating noise-floor calibration after the PHY is on the selected
+/// channel. This is the ath9k AGC_CONTROL sequence with update enabled; the
+/// calibration runs in hardware while the host continues receiving frames.
+/// It complements the EEPROM RX trims and does not replace AR9271 CLC/PA setup.
+fn startAr9271NoiseFloorCalibration() bool {
+    if (!wmiModifyRegister(ar9271_agc_control, ar9271_agc_enable_nf, ar9271_agc_no_update_nf)) return false;
+    return wmiModifyRegister(ar9271_agc_control, ar9271_agc_nf, 0);
 }
 
 fn wmiStopReceive() bool {
