@@ -3,6 +3,7 @@
 const io = @import("../arch/io.zig");
 const pci = @import("pci.zig");
 const wifi = @import("wifi.zig");
+const ar9271_ini = @import("ar9271_initvals.zig");
 const vm = @import("../memory/vm.zig");
 
 const Trb = extern struct { parameter: u64 = 0, status: u32 = 0, control: u32 = 0 };
@@ -738,6 +739,36 @@ fn wmiWriteRegister(address: u32, value: u32) bool {
     putBe32(&request, 0, address);
     putBe32(&request, 4, value);
     return wmiCommand(0x015, &request, &response, &response_len); // WMI_REG_WRITE_CMDID
+}
+
+/// Write up to 62 register/value pairs in one firmware command. This matches
+/// ath9k's WMI_REG_WRITE vector format and stays within the 512-byte HTC frame.
+fn wmiWriteRegisterBatch(entries: []const ar9271_ini.RegisterValue) bool {
+    const max_entries = 62;
+    var first: usize = 0;
+    while (first < entries.len) {
+        const batch_count = @min(max_entries, entries.len - first);
+        var request: [max_entries * 8]u8 = undefined;
+        for (0..batch_count) |index| {
+            const entry = entries[first + index];
+            putBe32(&request, index * 8, entry.address);
+            putBe32(&request, index * 8 + 4, entry.value);
+        }
+        var response: [8]u8 = undefined;
+        var response_len: usize = 0;
+        if (!wmiCommand(0x015, request[0 .. batch_count * 8], &response, &response_len)) return false;
+        first += batch_count;
+    }
+    return true;
+}
+
+/// Apply the AR9271 common, 2.4 GHz HT20, and ANI initialization tables.
+/// Caller must complete chip reset and supply EEPROM-specific board/gain values
+/// before treating the radio as initialized.
+fn applyAr9271BaseInitTables() bool {
+    return wmiWriteRegisterBatch(&ar9271_ini.ar9271Common_9271) and
+        wmiWriteRegisterBatch(&ar9271_ini.ar9271Modes_9271) and
+        wmiWriteRegisterBatch(&ar9271_ini.ar9271Modes_9271_ANI_reg);
 }
 
 /// Atomically update selected register bits using WMI_REG_RMW. `clear_mask`
