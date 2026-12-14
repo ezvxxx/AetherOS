@@ -39,6 +39,7 @@ var ar9271_firmware_loaded = false;
 var ar9271_runtime_endpoints_ready = false;
 var ar9271_htc_ready = false;
 var ar9271_register_interface_ready = false;
+var ar9271_eeprom_ready = false;
 
 /// Refresh the wireless PCI inventory after `pci.init()`.
 pub fn init() void {
@@ -48,6 +49,7 @@ pub fn init() void {
     ar9271_runtime_endpoints_ready = false;
     ar9271_htc_ready = false;
     ar9271_register_interface_ready = false;
+    ar9271_eeprom_ready = false;
     for (pci.devices()) |device| {
         // PCI class 02h, subclass 80h is the standard "other network
         // controller" class used by many WLAN adapters. Do not mislabel
@@ -91,6 +93,7 @@ pub fn resetAr9271State() void {
     ar9271_runtime_endpoints_ready = false;
     ar9271_htc_ready = false;
     ar9271_register_interface_ready = false;
+    ar9271_eeprom_ready = false;
     clearAccessPoints();
 }
 
@@ -104,6 +107,10 @@ pub fn ar9271HtcReady() bool {
 
 pub fn markAr9271RegisterInterfaceReady() void {
     ar9271_register_interface_ready = true;
+}
+
+pub fn markAr9271EepromReady() void {
+    ar9271_eeprom_ready = true;
 }
 
 pub fn removeUsbDevice(vendor_id: u16, device_id: u16) void {
@@ -315,6 +322,7 @@ pub fn vendorName(vendor_id: u16) []const u8 {
 
 pub fn description() []const u8 {
     if (count == 0) return "No supported Wi-Fi adapter detected";
+    if (ar9271_eeprom_ready) return "AR9271 EEPROM validated; radio calibration and channel setup pending";
     if (ar9271_register_interface_ready) return "AR9271 firmware and WMI register link ready; radio initialization pending";
     if (ar9271_htc_ready) return "AR9271 HTC link ready; WMI initialization pending";
     if (ar9271_runtime_endpoints_ready) return "AR9271 USB endpoints configured; radio initialization pending";
@@ -332,6 +340,6 @@ pub fn scan() ScanResult {
 pub fn scanResultText(result: ScanResult) []const u8 {
     return switch (result) {
         .no_adapter => "No Wi-Fi adapter detected",
-        .driver_unavailable => if (ar9271_register_interface_ready) "AR9271 WMI register link works; chipset initialization and scan are incomplete" else if (ar9271_htc_ready) "AR9271 HTC link works; WMI initialization is incomplete" else if (ar9271_runtime_endpoints_ready) "AR9271 USB is ready, but HTC/WMI radio initialization is incomplete" else if (ar9271_firmware_loaded) "AR9271 runtime USB interface is not ready yet" else "Wi-Fi scan needs a chipset driver",
+        .driver_unavailable => if (ar9271_eeprom_ready) "AR9271 EEPROM is valid; radio calibration and channel scanning are incomplete" else if (ar9271_register_interface_ready) "AR9271 WMI register link works; EEPROM and radio initialization are incomplete" else if (ar9271_htc_ready) "AR9271 HTC link works; WMI initialization is incomplete" else if (ar9271_runtime_endpoints_ready) "AR9271 USB is ready, but HTC/WMI radio initialization is incomplete" else if (ar9271_firmware_loaded) "AR9271 runtime USB interface is not ready yet" else "Wi-Fi scan needs a chipset driver",
     };
 }

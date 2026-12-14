@@ -297,7 +297,18 @@ fn enumerateStorage(port: usize) bool {
                     var srev: u32 = 0;
                     if (wmiReadRegister(0x4020, &srev)) {
                         wifi.markAr9271RegisterInterfaceReady();
-                        diagnostic = "AR9271 WMI register link active; ath9k radio initialization pending";
+                        diagnostic = "AR9271 WMI register link active; validating EEPROM";
+                        var eeprom_magic: u16 = 0;
+                        if (wmiReadEepromWord(0, &eeprom_magic)) {
+                            if (eeprom_magic == 0xa55a) {
+                                wifi.markAr9271EepromReady();
+                                diagnostic = "AR9271 EEPROM passed the A55A validity check; radio calibration pending";
+                            } else {
+                                diagnostic = "AR9271 EEPROM is present but has an invalid A55A marker";
+                            }
+                        } else {
+                            diagnostic = "AR9271 EEPROM read failed or timed out";
+                        }
                     } else {
                         diagnostic = "AR9271 HTC ready but WMI register read failed";
                     }
@@ -608,7 +619,7 @@ fn receiveHtcMessage(body: []u8) ?HtcMessageInfo {
 
 /// Send one synchronous WMI control command over the HTC control service and
 /// wait for its matching response sequence number on the interrupt IN pipe.
-fn wmiCommand(command_id: u16, payload: []const u8, response: []u8) bool {
+fn wmiCommand(command_id: u16, payload: []const u8, response: []u8, response_len_out: *usize) bool {
     const wmi_payload_len = payload.len + 4;
     const total_len = wmi_payload_len + 8;
     if (total_len > htc_tx_buffer.len or payload.len > 0xffff - 4) return false;
@@ -631,6 +642,7 @@ fn wmiCommand(command_id: u16, payload: []const u8, response: []u8) bool {
     const response_len = @as(usize, frame_payload_len) - 4;
     if (response_len > response.len) return false;
     @memcpy(response[0..response_len], frame[12 .. 12 + response_len]);
+    response_len_out.* = response_len;
     return true;
 }
 
@@ -638,10 +650,31 @@ fn wmiCommand(command_id: u16, payload: []const u8, response: []u8) bool {
 fn wmiReadRegister(address: u32, value: *u32) bool {
     var request: [4]u8 = undefined;
     var response: [4]u8 = undefined;
+    var response_len: usize = 0;
     putBe32(&request, 0, address);
-    if (!wmiCommand(0x014, &request, &response)) return false;
+    if (!wmiCommand(0x014, &request, &response, &response_len) or response_len != 4) return false;
     value.* = be32(&response, 0);
     return true;
+}
+
+/// Read one 16-bit AR9271 EEPROM word. The EEPROM address is exposed through
+/// the MAC register window; a read of its mapped address starts the operation,
+/// then H_EEP_STS_DATA is polled until BUSY and PROT_ACCESS clear.
+fn wmiReadEepromWord(offset: u16, value: *u16) bool {
+    const address = 0x2000 + (@as(u32, offset) << 2);
+    var ignored: u32 = 0;
+    if (!wmiReadRegister(address, &ignored)) return false;
+
+    var attempt: usize = 0;
+    while (attempt < 100) : (attempt += 1) {
+        var status: u32 = 0;
+        if (!wmiReadRegister(0x407c, &status)) return false;
+        if ((status & 0x0005_0000) != 0) continue; // EEPROM BUSY or protected access.
+        if ((status & 0x000a_0000) != 0) return false; // busy access or absent EEPROM.
+        value.* = @truncate(status & 0xffff);
+        return true;
+    }
+    return false;
 }
 
 /// Write one AR9271 MAC register through the firmware's WMI register service.
@@ -650,9 +683,10 @@ fn wmiReadRegister(address: u32, value: *u32) bool {
 fn wmiWriteRegister(address: u32, value: u32) bool {
     var request: [8]u8 = undefined;
     var response: [8]u8 = undefined;
+    var response_len: usize = 0;
     putBe32(&request, 0, address);
     putBe32(&request, 4, value);
-    return wmiCommand(0x015, &request, &response); // WMI_REG_WRITE_CMDID
+    return wmiCommand(0x015, &request, &response, &response_len); // WMI_REG_WRITE_CMDID
 }
 
 /// Atomically update selected register bits using WMI_REG_RMW. `clear_mask`
@@ -661,27 +695,31 @@ fn wmiWriteRegister(address: u32, value: u32) bool {
 fn wmiModifyRegister(address: u32, set_mask: u32, clear_mask: u32) bool {
     var request: [12]u8 = undefined;
     var response: [8]u8 = undefined;
+    var response_len: usize = 0;
     putBe32(&request, 0, address);
     putBe32(&request, 4, set_mask);
     putBe32(&request, 8, clear_mask);
-    return wmiCommand(0x020, &request, &response); // WMI_REG_RMW_CMDID
+    return wmiCommand(0x020, &request, &response, &response_len); // WMI_REG_RMW_CMDID
 }
 
 fn wmiSetPhyMode(mode: u16) bool {
     var request: [2]u8 = undefined;
     var response: [8]u8 = undefined;
+    var response_len: usize = 0;
     putBe16(&request, 0, mode);
-    return wmiCommand(0x00f, &request, &response); // WMI_SET_MODE_CMDID
+    return wmiCommand(0x00f, &request, &response, &response_len); // WMI_SET_MODE_CMDID
 }
 
 fn wmiAthInit() bool {
     var response: [8]u8 = undefined;
-    return wmiCommand(0x006, &.{}, &response); // WMI_ATH_INIT_CMDID
+    var response_len: usize = 0;
+    return wmiCommand(0x006, &.{}, &response, &response_len); // WMI_ATH_INIT_CMDID
 }
 
 fn wmiStartReceive() bool {
     var response: [8]u8 = undefined;
-    return wmiCommand(0x00c, &.{}, &response); // WMI_START_RECV_CMDID
+    var response_len: usize = 0;
+    return wmiCommand(0x00c, &.{}, &response, &response_len); // WMI_START_RECV_CMDID
 }
 
 fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
