@@ -771,6 +771,22 @@ fn applyAr9271BaseInitTables() bool {
         wmiWriteRegisterBatch(&ar9271_ini.ar9271Modes_9271_ANI_reg);
 }
 
+/// Program the AR9271 2.4 GHz fractional synthesizer for an 802.11 channel.
+/// The caller must first complete the chip/PHY initialization and board
+/// calibration, and must allow the synthesizer and channel calibration to
+/// settle before receiving frames. Channels 1..13 are the supported scan
+/// range; channel 14 requires the Japan-specific CCK FIR setup.
+fn tuneAr9271Channel(channel: u8) bool {
+    if (channel < 1 or channel > 13) return false;
+    const frequency_mhz: u32 = 2407 + @as(u32, channel) * 5;
+    const channel_select = (frequency_mhz * 0x1_0000) / 15;
+    var synth_control: u32 = 0;
+    if (!wmiReadRegister(0x9874, &synth_control)) return false; // AR_PHY_SYNTH_CONTROL
+    synth_control &= 0xc000_0000;
+    synth_control |= (1 << 29) | (1 << 28) | channel_select; // 2 GHz fractional mode
+    return wmiWriteRegister(0x9874, synth_control);
+}
+
 /// Atomically update selected register bits using WMI_REG_RMW. `clear_mask`
 /// and `set_mask` are kept separate because several radio registers have
 /// write-one and self-clearing bits that must not be replayed from a readback.
