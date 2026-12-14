@@ -45,6 +45,8 @@ var radio_buffer: [4096]u8 align(64) = @splat(0);
 var radio_data_buffer: [4096]u8 align(64) = @splat(0);
 var htc_tx_buffer: [512]u8 align(64) = @splat(0);
 var radio_control_ep: u8 = 0;
+var radio_management_ep: u8 = 0;
+var radio_data_be_ep: u8 = 0;
 var radio_wmi_seq_no: u16 = 0;
 var control_buffer: [4096]u8 align(64) = @splat(0);
 var bulk_buffer: [4096]u8 align(64) = @splat(0);
@@ -526,22 +528,12 @@ fn initializeAr9271Htc() bool {
         return false;
     }
 
-    // WMI_CONTROL service (0x0100), downlink endpoint 3, uplink endpoint 4.
-    var connect = [_]u8{ 0x01, 0x00, 0, 0, 3, 4, 0, 0 };
-    if (!sendHtcMessage(2, &connect)) return false;
-    const response = receiveHtcMessage(&body) orelse {
-        diagnostic = "AR9271 WMI_CONTROL connection timed out";
-        return false;
-    };
-    if (response.id != 3 or response.body_len < 8 or readBe16(&body, 0) != 0x0100 or body[2] != 0) {
-        diagnostic = "AR9271 WMI_CONTROL service connection failed";
-        return false;
-    }
-    radio_control_ep = body[3];
-    if (radio_control_ep == 0) {
-        diagnostic = "AR9271 returned an invalid WMI endpoint";
-        return false;
-    }
+    // Connect the WMI, management, and best-effort data services before HTC
+    // setup completes. The target assigns endpoint IDs; retain those IDs
+    // instead of assuming a fixed service-to-endpoint mapping.
+    radio_control_ep = connectAr9271Service(0x0100, 3, 4) orelse return false;
+    radio_management_ep = connectAr9271Service(0x0104, 2, 1) orelse return false;
+    radio_data_be_ep = connectAr9271Service(0x0107, 2, 1) orelse return false;
 
     // Set bulk transmit credits, then complete HTC setup as the target expects.
     const pipe_config = [_]u8{ 1, 33 };
@@ -556,6 +548,29 @@ fn initializeAr9271Htc() bool {
     }
     if (!sendHtcMessage(4, &.{})) return false;
     return true;
+}
+
+fn connectAr9271Service(service_id: u16, downlink_pipe: u8, uplink_pipe: u8) ?u8 {
+    const request = [_]u8{
+        @truncate(service_id >> 8), @truncate(service_id),
+        0, 0, downlink_pipe, uplink_pipe, 0, 0,
+    };
+    if (!sendHtcMessage(2, &request)) {
+        diagnostic = "AR9271 HTC service request failed";
+        return null;
+    }
+    var response_body: [32]u8 = undefined;
+    const response = receiveHtcMessage(&response_body) orelse {
+        diagnostic = "AR9271 HTC service response timed out";
+        return null;
+    };
+    if (response.id != 3 or response.body_len < 8 or readBe16(&response_body, 0) != service_id or
+        response_body[2] != 0 or response_body[3] == 0)
+    {
+        diagnostic = "AR9271 HTC service connection was rejected";
+        return null;
+    }
+    return response_body[3];
 }
 
 fn sendHtcMessage(message_id: u16, body: []const u8) bool {
