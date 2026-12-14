@@ -971,7 +971,7 @@ fn createAr9271MonitorInterface(mac: [6]u8) bool {
 /// definitions; 0x400 is COMP_BAR, which ath9k_hw_setrxfilter always adds.
 fn configureAr9271MonitorReceive() bool {
     // NL80211_IFTYPE_MONITOR clears STA_AP/ADHOC and enables key search mode.
-    if (!wmiModifyRegister(0x8004, 0x1000_0000, 0)) return false; // AR_STA_ID1
+    if (!wmiModifyRegister(0x8004, 0x1000_0000, 0x0003_0000)) return false; // AR_STA_ID1
 
     // Accept unicast, multicast, broadcast, beacons, probe requests, and
     // promiscuous traffic so probe responses from other BSSes reach the host.
@@ -1235,7 +1235,10 @@ pub fn pollAr9271Rx() usize {
             radio_data_in_failed = true;
             break;
         }
-        accepted += wifi.ingestAr9271RxStream(radio_data_buffer[0 .. radio_data_buffer.len - residual]);
+        accepted += wifi.ingestAr9271RxStream(
+            radio_data_buffer[0 .. radio_data_buffer.len - residual],
+            .{ radio_data_be_ep, radio_data_bk_ep, radio_data_vi_ep, radio_data_vo_ep },
+        );
     }
     _ = submitAr9271Rx();
     return accepted;

@@ -313,7 +313,7 @@ pub fn clearAccessPoints() void {
 /// [LE16 packet length][LE16 0x4e00 tag][HTC packet][4-byte padding].
 /// Partial packets are retained across calls; malformed lengths reset the
 /// stream to avoid scanning arbitrary bytes as frames.
-pub fn ingestAr9271RxStream(bytes: []const u8) usize {
+pub fn ingestAr9271RxStream(bytes: []const u8, data_endpoint_ids: [4]u8) usize {
     if (bytes.len > rx_stream.len - rx_stream_len) {
         rx_stream_len = 0;
         return 0;
@@ -333,7 +333,7 @@ pub fn ingestAr9271RxStream(bytes: []const u8) usize {
         const padded_len = (packet_len + 3) & ~@as(usize, 3);
         const record_len = 4 + padded_len;
         if (record_len > rx_stream_len - offset) break;
-        if (ingestAr9271RxFrame(rx_stream[offset + 4 .. offset + 4 + packet_len])) accepted += 1;
+        if (ingestAr9271RxFrame(rx_stream[offset + 4 .. offset + 4 + packet_len], data_endpoint_ids)) accepted += 1;
         offset += record_len;
     }
     if (offset != 0) {
@@ -346,8 +346,16 @@ pub fn ingestAr9271RxStream(bytes: []const u8) usize {
 
 /// Consume one HTC WLAN RX packet, including the HTC frame header and the
 /// 40-byte ath_htc_rx_status prefix used by ath9k_htc.
-pub fn ingestAr9271RxFrame(packet: []const u8) bool {
+pub fn ingestAr9271RxFrame(packet: []const u8, data_endpoint_ids: [4]u8) bool {
     if (packet.len < 48) return false;
+    var known_data_endpoint = false;
+    for (data_endpoint_ids) |endpoint_id| {
+        if (packet[0] == endpoint_id) {
+            known_data_endpoint = true;
+            break;
+        }
+    }
+    if (!known_data_endpoint) return false;
     const htc_len = readBe16(packet, 2);
     if (@as(usize, htc_len) != packet.len - 8) return false;
     const rx_status = packet[8..48];
