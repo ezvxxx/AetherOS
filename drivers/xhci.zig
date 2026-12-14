@@ -629,6 +629,46 @@ fn wmiReadRegister(address: u32, value: *u32) bool {
     return true;
 }
 
+/// Write one AR9271 MAC register through the firmware's WMI register service.
+/// Radio bring-up code must use this after HTC/WMI_CONTROL is connected; direct
+/// USB control requests are only valid for the cold firmware upload.
+fn wmiWriteRegister(address: u32, value: u32) bool {
+    var request: [8]u8 = undefined;
+    var response: [8]u8 = undefined;
+    putBe32(&request, 0, address);
+    putBe32(&request, 4, value);
+    return wmiCommand(0x015, &request, &response); // WMI_REG_WRITE_CMDID
+}
+
+/// Atomically update selected register bits using WMI_REG_RMW. `clear_mask`
+/// and `set_mask` are kept separate because several radio registers have
+/// write-one and self-clearing bits that must not be replayed from a readback.
+fn wmiModifyRegister(address: u32, set_mask: u32, clear_mask: u32) bool {
+    var request: [12]u8 = undefined;
+    var response: [8]u8 = undefined;
+    putBe32(&request, 0, address);
+    putBe32(&request, 4, set_mask);
+    putBe32(&request, 8, clear_mask);
+    return wmiCommand(0x020, &request, &response); // WMI_REG_RMW_CMDID
+}
+
+fn wmiSetPhyMode(mode: u16) bool {
+    var request: [2]u8 = undefined;
+    var response: [8]u8 = undefined;
+    putBe16(&request, 0, mode);
+    return wmiCommand(0x00f, &request, &response); // WMI_SET_MODE_CMDID
+}
+
+fn wmiAthInit() bool {
+    var response: [8]u8 = undefined;
+    return wmiCommand(0x006, &.{}, &response); // WMI_ATH_INIT_CMDID
+}
+
+fn wmiStartReceive() bool {
+    var response: [8]u8 = undefined;
+    return wmiCommand(0x00c, &.{}, &response); // WMI_START_RECV_CMDID
+}
+
 fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
     if (bytes.len == 0 or bytes.len > radio_buffer.len or slot_id == 0) return null;
     const endpoint_id: u8 = if (input) 6 else 7;
