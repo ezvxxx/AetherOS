@@ -1080,6 +1080,12 @@ fn releaseAr9271RfBus() bool {
         _ = wmiWriteRegister(0x997c, 0);
         return false;
     }
+    // AR_PHY_ACTIVE_EN powers up the baseband and starts the synthesizer.
+    // The AR9271 init table explicitly leaves this register disabled.
+    if (!wmiWriteRegister(0x981c, 1)) {
+        _ = wmiWriteRegister(0x997c, 0);
+        return false;
+    }
     // ath9k waits RX_DELAY / 10 plus the base activation delay before release.
     const delay_ticks: u64 = @max(1, ((rx_delay & 0x3fff) / 10 + 100 + 9_999) / 10_000);
     const settled = waitAr9271Ticks(delay_ticks);
