@@ -933,6 +933,10 @@ fn initializeAr9271Radio() bool {
         diagnostic = "AR9271 monitor interface setup failed";
         return false;
     }
+    if (!configureAr9271MonitorReceive()) {
+        diagnostic = "AR9271 monitor receive filters could not be configured";
+        return false;
+    }
     return true;
 }
 
@@ -960,6 +964,22 @@ fn createAr9271MonitorInterface(mac: [6]u8) bool {
     // Roll back the VAP if the self-node command failed.
     if (!wmiCommand(0x012, &vif, &response, &response_len)) diagnostic = "AR9271 monitor station failed; VAP rollback also failed";
     return false;
+}
+
+/// Put the MAC in monitor operating mode and enable the receive filters used
+/// by ath9k_htc for monitor scans. AR_RX_FILTER bits mirror ath9k's register
+/// definitions; 0x400 is COMP_BAR, which ath9k_hw_setrxfilter always adds.
+fn configureAr9271MonitorReceive() bool {
+    // NL80211_IFTYPE_MONITOR clears STA_AP/ADHOC and enables key search mode.
+    if (!wmiModifyRegister(0x8004, 0x1000_0000, 0)) return false; // AR_STA_ID1
+
+    // Accept unicast, multicast, broadcast, beacons, probe requests, and
+    // promiscuous traffic so probe responses from other BSSes reach the host.
+    const receive_filter = 0x0000_04b7;
+    if (!wmiWriteRegister(0x803c, receive_filter)) return false; // AR_RX_FILTER
+    if (!wmiWriteRegister(0x8040, 0xffff_ffff)) return false; // AR_MCAST_FIL0
+    if (!wmiWriteRegister(0x8044, 0xffff_ffff)) return false; // AR_MCAST_FIL1
+    return true;
 }
 
 fn applyAr9271ReceiveCalibration(eeprom: wifi.Ar9271EepromInfo) bool {
