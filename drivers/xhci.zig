@@ -1,10 +1,12 @@
 //! Small polling xHCI host path for one USB Mass Storage BOT device.
 //! DMA objects are static kernel objects in the low, identity-mapped image.
+const std = @import("std");
 const io = @import("../arch/io.zig");
 const pci = @import("pci.zig");
 const wifi = @import("wifi.zig");
 const ar9271_ini = @import("ar9271_initvals.zig");
 const vm = @import("../memory/vm.zig");
+const kernel_state = @import("../system/state.zig");
 
 const Trb = extern struct { parameter: u64 = 0, status: u32 = 0, control: u32 = 0 };
 const HtcMessageInfo = struct { id: u16, body_len: usize };
@@ -26,6 +28,8 @@ var max_usb_ports: u8 = 0;
 var context_dwords: usize = 8;
 var command_ring: [trb_count]Trb align(64) = @splat(.{});
 var event_ring: [event_count]Trb align(64) = @splat(.{});
+var deferred_events: [event_count]Trb = @splat(.{});
+var deferred_event_count: usize = 0;
 var event_segment: extern struct { address: u64, size: u16, reserved: u16 = 0, reserved2: u32 = 0 } align(64) = .{ .address = 0, .size = event_count };
 var dcbaa: [256]u64 align(64) = @splat(0);
 var input_context: [ctx_words * 33]u32 align(64) = @splat(0);
@@ -42,6 +46,8 @@ var radio_intr_out_index: usize = 0;
 var radio_intr_out_cycle: u1 = 1;
 var radio_data_in_index: usize = 0;
 var radio_data_in_cycle: u1 = 1;
+var radio_data_in_outstanding = false;
+var radio_data_in_failed = false;
 var radio_buffer: [4096]u8 align(64) = @splat(0);
 var radio_data_buffer: [4096]u8 align(64) = @splat(0);
 var htc_tx_buffer: [512]u8 align(64) = @splat(0);
@@ -77,7 +83,11 @@ var configuration_value: u8 = 0;
 var storage_blocks: u32 = 0;
 var storage_port: u8 = 0xff;
 var ar9271_ready = false;
+var ar9271_radio_initialized = false;
 var ar9271_port: u8 = 0xff;
+var ar9271_scan_active = false;
+var ar9271_scan_channel: u8 = 0;
+var ar9271_scan_deadline: u64 = 0;
 var attempted_ports: u64 = 0;
 var diagnostic: []const u8 = "xHCI is not initialized";
 var tag: u32 = 1;
@@ -123,22 +133,77 @@ fn setTrb(trb: *Trb, parameter: u64, status: u32, control: u32) void {
     trb.* = .{ .parameter = parameter, .status = status, .control = control };
 }
 
-fn nextEvent() ?Trb {
+fn popHardwareEvent() ?Trb {
+    const event_ptr: *volatile Trb = @ptrFromInt(@intFromPtr(&event_ring[event_index]));
+    if ((event_ptr.control & 1) != event_cycle) return null;
+    const event = event_ptr.*;
+    event_index += 1;
+    if (event_index == event_ring.len) {
+        event_index = 0;
+        event_cycle ^= 1;
+    }
+    write64(runtime_offset + 0x38, @intFromPtr(&event_ring[event_index]) | 8);
+    return event;
+}
+
+fn deferEvent(event: Trb) bool {
+    if (deferred_event_count == deferred_events.len) return false;
+    deferred_events[deferred_event_count] = event;
+    deferred_event_count += 1;
+    return true;
+}
+
+fn removeDeferred(index: usize) Trb {
+    const event = deferred_events[index];
+    deferred_event_count -= 1;
+    if (index < deferred_event_count) {
+        std.mem.copyForwards(Trb, deferred_events[index..deferred_event_count], deferred_events[index + 1 .. deferred_event_count + 1]);
+    }
+    return event;
+}
+
+fn takeDeferredTransfer(slot: u8, endpoint: u8) ?Trb {
+    for (deferred_events[0..deferred_event_count], 0..) |event, index| {
+        if (((event.control >> 10) & 0x3f) == 32 and
+            ((event.control >> 24) & 0xff) == slot and
+            ((event.control >> 16) & 0x1f) == endpoint) return removeDeferred(index);
+    }
+    return null;
+}
+
+fn takeDeferredCommand() ?Trb {
+    for (deferred_events[0..deferred_event_count], 0..) |event, index| {
+        if (((event.control >> 10) & 0x3f) == 33) return removeDeferred(index);
+    }
+    return null;
+}
+
+fn waitForTransferEvent(slot: u8, endpoint: u8) ?Trb {
+    if (takeDeferredTransfer(slot, endpoint)) |event| return event;
     var spin: usize = 0;
     while (spin < timeout_polls) : (spin += 1) {
-        const event_ptr: *volatile Trb = @ptrFromInt(@intFromPtr(&event_ring[event_index]));
-        const control = event_ptr.control;
-        if ((control & 1) == event_cycle) {
-            const event = event_ptr.*;
-            event_index += 1;
-            if (event_index == event_ring.len) {
-                event_index = 0;
-                event_cycle ^= 1;
-            }
-            write64(runtime_offset + 0x38, @intFromPtr(&event_ring[event_index]) | 8);
-            return event;
+        if (popHardwareEvent()) |event| {
+            if (((event.control >> 10) & 0x3f) == 32 and
+                ((event.control >> 24) & 0xff) == slot and
+                ((event.control >> 16) & 0x1f) == endpoint) return event;
+            if (!deferEvent(event)) return null;
+        } else {
+            asm volatile ("pause");
         }
-        asm volatile ("pause");
+    }
+    return null;
+}
+
+fn waitForCommandEvent() ?Trb {
+    if (takeDeferredCommand()) |event| return event;
+    var spin: usize = 0;
+    while (spin < timeout_polls) : (spin += 1) {
+        if (popHardwareEvent()) |event| {
+            if (((event.control >> 10) & 0x3f) == 33) return event;
+            if (!deferEvent(event)) return null;
+        } else {
+            asm volatile ("pause");
+        }
     }
     return null;
 }
@@ -157,12 +222,7 @@ fn pushCommand(parameter: u64, status: u32, control: u32) bool {
 }
 
 fn commandCompletion() ?Trb {
-    var tries: usize = 0;
-    while (tries < 16) : (tries += 1) {
-        const event = nextEvent() orelse return null;
-        if (((event.control >> 10) & 0x3f) == 33) return event;
-    }
-    return null;
+    return waitForCommandEvent();
 }
 
 fn runCommand(parameter: u64, status: u32, control: u32) ?Trb {
@@ -195,14 +255,8 @@ fn controlRequest(request_type: u8, request: u8, value: u16, index: u16, data: [
     const status_in = !has_data or (request_type & 0x80) == 0;
     if (!pushEp0(0, 0, (4 << 10) | (1 << 5) | (if (status_in) @as(u32, 1 << 16) else 0) | ep0_cycle)) return false;
     write32(doorbell_offset + @as(u32, slot_id) * 4, 1);
-    var spin: usize = 0;
-    while (spin < 32) : (spin += 1) {
-        const event = nextEvent() orelse return false;
-        if (((event.control >> 10) & 0x3f) != 32) continue;
-        if (((event.control >> 24) & 0xff) != slot_id) continue;
-        return ((event.status >> 24) & 0xff) == 1;
-    }
-    return false;
+    const event = waitForTransferEvent(slot_id, 1) orelse return false;
+    return ((event.status >> 24) & 0xff) == 1;
 }
 
 fn resetPort(port: usize) bool {
@@ -306,7 +360,13 @@ fn enumerateStorage(port: usize) bool {
                         wifi.markAr9271RegisterInterfaceReady();
                         diagnostic = "AR9271 WMI register link active; validating EEPROM";
                         if (readAndValidateAr9271Eeprom()) {
-                            diagnostic = "AR9271 EEPROM validated; radio calibration pending";
+                            diagnostic = "AR9271 EEPROM validated; initializing radio core";
+                            if (initializeAr9271Radio()) {
+                                ar9271_radio_initialized = true;
+                                wifi.markAr9271RadioInitialized();
+                                diagnostic = "AR9271 PHY initialized and receiving on channel 1";
+                                _ = submitAr9271Rx();
+                            }
                         }
                     } else {
                         diagnostic = "AR9271 HTC ready but WMI register read failed";
@@ -771,6 +831,125 @@ fn applyAr9271BaseInitTables() bool {
         wmiWriteRegisterBatch(&ar9271_ini.ar9271Modes_9271_ANI_reg);
 }
 
+/// Run the AR9271's first-boot RTC/MAC reset and 2.4 GHz PLL sequence.
+/// Timer ticks provide a conservative settle interval; USB enumeration occurs
+/// after the kernel timer interrupt is active.
+fn resetAndStartAr9271Clock() bool {
+    if (!wmiWriteRegister(0x704c, 0x3)) return false; // force wake + wake-on-interrupt
+    if (!wmiWriteRegister(0x4000, 0x1)) return false; // AR_RC_AHB
+    if (!wmiWriteRegister(0x7040, 0)) return false; // assert RTC reset
+    if (!waitAr9271Ticks(1)) return false;
+    if (!wmiWriteRegister(0x4000, 0)) return false;
+    if (!wmiWriteRegister(0x7040, 1)) return false;
+    if (!waitAr9271Register(0x7044, 0x0f, 0x02)) return false; // RTC_STATUS_ON
+
+    // First MAC warm reset after RTC power-on.
+    if (!wmiWriteRegister(0x704c, 0x3)) return false;
+    if (!wmiWriteRegister(0x4000, 0x1)) return false;
+    if (!wmiWriteRegister(0x7000, 0x1)) return false; // AR_RTC_RC_MAC_WARM
+    if (!waitAr9271Ticks(1)) return false;
+    if (!wmiWriteRegister(0x7000, 0)) return false;
+    if (!waitAr9271Register(0x7000, 0x3, 0)) return false;
+    if (!wmiWriteRegister(0x4000, 0)) return false;
+
+    // AR9271 117 MHz core: refdiv=5, pll_div=0x2c.
+    if (!wmiWriteRegister(0x7014, 0x142c)) return false;
+    if (!waitAr9271Ticks(1)) return false;
+    if (!wmiWriteRegister(0x50040, 0x304)) return false;
+    if (!waitAr9271Ticks(1)) return false;
+    if (!wmiWriteRegister(0x7048, 0x2)) return false; // force derived RTC clock
+    return true;
+}
+
+fn waitAr9271Ticks(ticks: u64) bool {
+    const started = kernel_state.uptime();
+    var spins: usize = 0;
+    while (kernel_state.uptime() -| started < ticks and spins < 20_000_000) : (spins += 1) {
+        asm volatile ("pause");
+    }
+    return kernel_state.uptime() -| started >= ticks;
+}
+
+fn waitAr9271Register(address: u32, mask: u32, expected: u32) bool {
+    var attempt: usize = 0;
+    while (attempt < 20) : (attempt += 1) {
+        var value: u32 = 0;
+        if (!wmiReadRegister(address, &value)) return false;
+        if ((value & mask) == expected) return true;
+        if (!waitAr9271Ticks(1)) return false;
+    }
+    return false;
+}
+
+/// Apply receive-side EEPROM modal calibration, start the HTC PHY in 11ng
+/// mode, initialize the target MAC, and enable receive. TX power calibration
+/// is deliberately not claimed here; the current driver only needs passive RX
+/// to discover beacons and probe responses.
+fn initializeAr9271Radio() bool {
+    const eeprom = wifi.ar9271EepromInfo() orelse return false;
+    const board = eeprom.board;
+    if (!resetAndStartAr9271Clock()) {
+        diagnostic = "AR9271 RTC/MAC reset or PLL bring-up failed";
+        return false;
+    }
+    if (!applyAr9271BaseInitTables()) {
+        diagnostic = "AR9271 base PHY tables could not be applied";
+        return false;
+    }
+    if (!applyAr9271ReceiveCalibration(board)) {
+        diagnostic = "AR9271 EEPROM receive calibration failed";
+        return false;
+    }
+    if (!tuneAr9271Channel(1)) {
+        diagnostic = "AR9271 could not tune its initial receive channel";
+        return false;
+    }
+    if (!wmiSetPhyMode(1)) {
+        diagnostic = "AR9271 rejected 11ng PHY mode";
+        return false;
+    }
+    if (!wmiAthInit()) {
+        diagnostic = "AR9271 ATH_INIT failed";
+        return false;
+    }
+    if (!wmiStartReceive()) {
+        diagnostic = "AR9271 START_RECV failed";
+        return false;
+    }
+    return true;
+}
+
+fn applyAr9271ReceiveCalibration(board: wifi.Ar9271BoardInfo) bool {
+    if (board.antenna_control_chain0 == 0xffff_ffff or board.antenna_control_common == 0xffff_ffff) return false;
+    if (!wmiWriteRegister(0x9960, board.antenna_control_chain0)) return false; // AR_PHY_SWITCH_CHAIN_0
+    if (!wmiWriteRegister(0x9964, board.antenna_control_common)) return false; // AR_PHY_SWITCH_COM
+    if (!wmiSetField(0x9844, 0x0000_3f80, 7, board.switch_settling)) return false;
+    if (!wmiSetField(0x9850, 0x0000_00ff, 0, board.adc_desired_size)) return false;
+    if (!wmiSetField(0x9850, 0x0000_ff00, 8, board.pga_desired_size)) return false;
+
+    // Modal RX gain trims are mirrored to the second PHY block as in ath9k's
+    // 4-kbit EEPROM path. AR9271 itself is 1x1; the mirror is harmless and
+    // keeps the shared register setup consistent with its silicon layout.
+    for ([_]u32{ 0x9848, 0xa848 }) |address| {
+        if (!wmiSetField(address, 0x0000_3f80, 7, board.tx_rx_attenuation)) return false;
+        if (!wmiSetField(address, 0x001f_c000, 14, board.rx_tx_margin)) return false;
+    }
+    for ([_]u32{ 0xa20c, 0xb20c }) |address| {
+        if (!wmiSetField(address, 0x0000_003f, 0, board.bsw_attenuation)) return false;
+        if (!wmiSetField(address, 0x0001_f000, 12, board.bsw_margin)) return false;
+        if (!wmiSetField(address, 0x0000_0fc0, 6, board.xatten2_db)) return false;
+        if (!wmiSetField(address, 0x003e_0000, 17, board.xatten2_margin)) return false;
+    }
+    if (!wmiSetField(0x9920, 0x0000_001f, 0, board.iq_cal_q)) return false;
+    if (!wmiSetField(0x9920, 0x0000_07e0, 5, board.iq_cal_i)) return false;
+    return true;
+}
+
+fn wmiSetField(address: u32, mask: u32, shift: u5, value: u8) bool {
+    const set_bits = (@as(u32, value) << shift) & mask;
+    return wmiModifyRegister(address, set_bits, mask);
+}
+
 /// Program the AR9271 2.4 GHz fractional synthesizer for an 802.11 channel.
 /// The caller must first complete the chip/PHY initialization and board
 /// calibration, and must allow the synthesizer and channel calibration to
@@ -785,6 +964,45 @@ fn tuneAr9271Channel(channel: u8) bool {
     synth_control &= 0xc000_0000;
     synth_control |= (1 << 29) | (1 << 28) | channel_select; // 2 GHz fractional mode
     return wmiWriteRegister(0x9874, synth_control);
+}
+
+/// Start a passive scan on 2.4 GHz channels 1..13. Channel dwell is scheduled
+/// across main-loop polls so drawing, keyboard input, and Ethernet stay live.
+pub fn startAr9271Scan() bool {
+    if (!ar9271_radio_initialized or ar9271_scan_active or !wifi.beginAr9271Scan()) return false;
+    if (!tuneAr9271Channel(1)) {
+        ar9271_scan_active = false;
+        wifi.finishAr9271Scan();
+        diagnostic = "AR9271 could not tune channel 1";
+        return false;
+    }
+    ar9271_scan_active = true;
+    ar9271_scan_channel = 1;
+    ar9271_scan_deadline = kernel_state.uptime() + 15; // 150 ms dwell per channel.
+    wifi.setAr9271ScanChannel(1);
+    return true;
+}
+
+/// Advance the passive channel sweep. Returns true when the UI status changes.
+pub fn pollAr9271Scan() bool {
+    if (!ar9271_scan_active or kernel_state.uptime() < ar9271_scan_deadline) return false;
+    if (ar9271_scan_channel < 13) {
+        const next_channel = ar9271_scan_channel + 1;
+        if (!tuneAr9271Channel(next_channel)) {
+            ar9271_scan_active = false;
+            wifi.finishAr9271Scan();
+            diagnostic = "AR9271 channel sweep stopped after a tune failure";
+            return true;
+        }
+        ar9271_scan_channel = next_channel;
+        wifi.setAr9271ScanChannel(next_channel);
+        ar9271_scan_deadline = kernel_state.uptime() + 15;
+        return true;
+    }
+    ar9271_scan_active = false;
+    wifi.finishAr9271Scan();
+    if (!tuneAr9271Channel(1)) diagnostic = "AR9271 scan finished; return-to-channel-1 tune failed";
+    return true;
 }
 
 /// Atomically update selected register bits using WMI_REG_RMW. `clear_mask`
@@ -839,14 +1057,10 @@ fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
         cycle.* ^= 1;
     }
     write32(doorbell_offset + @as(u32, slot_id) * 4, endpoint_id);
-    const event = nextEvent() orelse {
+    const event = waitForTransferEvent(slot_id, endpoint_id) orelse {
         diagnostic = "AR9271 interrupt transfer timed out";
         return null;
     };
-    if (((event.control >> 10) & 0x3f) != 32 or ((event.control >> 24) & 0xff) != slot_id or ((event.control >> 16) & 0x1f) != endpoint_id) {
-        diagnostic = "AR9271 received an unexpected xHCI event";
-        return null;
-    }
     const completion = @as(u8, @truncate(event.status >> 24));
     if (completion != 1) {
         diagnostic = if (completion == 6) "AR9271 interrupt endpoint stalled" else "AR9271 interrupt transfer failed";
@@ -858,12 +1072,10 @@ fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
     return actual;
 }
 
-/// Read one AR9271 WLAN bulk-IN transfer and feed complete HTC/RX frames to
-/// the Wi-Fi parser. The radio must already be initialized and receiving;
-/// this function only drains USB data and does not tune or start the RF.
-pub fn pollAr9271Rx() usize {
-    if (!ar9271_ready or slot_id == 0 or !wifi.ar9271EndpointsConfigured()) return 0;
-    const endpoint_id: usize = 4; // xHCI endpoint context for USB endpoint 2 IN.
+/// Submit one persistent asynchronous AR9271 WLAN bulk-IN request. Keeping the
+/// receive TRB outstanding avoids blocking the desktop while waiting for RF.
+fn submitAr9271Rx() bool {
+    if (radio_data_in_outstanding or radio_data_in_failed or !ar9271_radio_initialized or slot_id == 0) return radio_data_in_outstanding;
     @memset(&radio_data_buffer, 0);
     radio_data_in_ring[radio_data_in_index] = .{
         .parameter = @intFromPtr(&radio_data_buffer),
@@ -880,28 +1092,51 @@ pub fn pollAr9271Rx() usize {
         radio_data_in_index = 0;
         radio_data_in_cycle ^= 1;
     }
-    write32(doorbell_offset + @as(u32, slot_id) * 4, @intCast(endpoint_id));
-    var spins: usize = 0;
-    while (spins < 32) : (spins += 1) {
-        const event = nextEvent() orelse {
-            diagnostic = "AR9271 WLAN receive transfer timed out";
-            return 0;
-        };
-        if (((event.control >> 10) & 0x3f) != 32 or
-            ((event.control >> 24) & 0xff) != slot_id or
-            ((event.control >> 16) & 0x1f) != endpoint_id) continue;
-        const completion = @as(u8, @truncate(event.status >> 24));
+    write32(doorbell_offset + @as(u32, slot_id) * 4, 4); // Endpoint context 4: bulk IN.
+    radio_data_in_outstanding = true;
+    return true;
+}
+
+/// Drain completed AR9271 WLAN bulk-IN transfers without blocking. Other
+/// xHCI events are deferred for the matching storage/control transaction.
+pub fn pollAr9271Rx() usize {
+    if (!ar9271_radio_initialized or slot_id == 0 or !wifi.ar9271EndpointsConfigured()) return 0;
+    var accepted: usize = 0;
+    var drained: usize = 0;
+    while (drained < event_count) : (drained += 1) {
+        var event = takeDeferredTransfer(slot_id, 4);
+        if (event == null) {
+            const next = popHardwareEvent() orelse break;
+            if (((next.control >> 10) & 0x3f) == 32 and
+                ((next.control >> 24) & 0xff) == slot_id and
+                ((next.control >> 16) & 0x1f) == 4)
+            {
+                event = next;
+            } else {
+                if (!deferEvent(next)) {
+                    diagnostic = "xHCI deferred-event queue full while receiving Wi-Fi";
+                    break;
+                }
+                continue;
+            }
+        }
+        const completion = @as(u8, @truncate(event.?.status >> 24));
+        radio_data_in_outstanding = false;
         if (completion != 1 and completion != 13) {
             diagnostic = if (completion == 6) "AR9271 WLAN bulk-IN endpoint stalled" else "AR9271 WLAN receive transfer failed";
-            return 0;
+            radio_data_in_failed = true;
+            break;
         }
-        const residual: usize = event.status & 0x00ff_ffff;
-        if (residual > radio_data_buffer.len) return 0;
-        const actual = radio_data_buffer.len - residual;
-        return wifi.ingestAr9271RxStream(radio_data_buffer[0..actual]);
+        const residual: usize = event.?.status & 0x00ff_ffff;
+        if (residual > radio_data_buffer.len) {
+            diagnostic = "AR9271 WLAN receive residual length is invalid";
+            radio_data_in_failed = true;
+            break;
+        }
+        accepted += wifi.ingestAr9271RxStream(radio_data_buffer[0 .. radio_data_buffer.len - residual]);
     }
-    diagnostic = "AR9271 WLAN receive event was not found";
-    return 0;
+    _ = submitAr9271Rx();
+    return accepted;
 }
 
 fn putBe16(bytes: []u8, offset: usize, value: u16) void {
@@ -964,27 +1199,18 @@ fn bulkTransfer(input: bool, buffer: []u8) bool {
         cycle.* ^= 1;
     }
     write32(doorbell_offset + @as(u32, slot_id) * 4, @intCast(id));
-    var spin: usize = 0;
-    var completed = false;
-    var saw_transfer_event = false;
-    var completion_code: u8 = 0;
-    while (spin < 32) : (spin += 1) {
-        const event = nextEvent() orelse break;
-        if (((event.control >> 10) & 0x3f) == 32) {
-            saw_transfer_event = true;
-            completion_code = @truncate(event.status >> 24);
-        }
-        if (((event.control >> 10) & 0x3f) == 32 and ((event.control >> 24) & 0xff) == slot_id and ((event.control >> 16) & 0x1f) == id) {
-            completed = completion_code == 1;
-            break;
-        }
-    }
-    if (!completed) {
-        diagnostic = if (!saw_transfer_event) switch (bulk_stage) {
+    const event = waitForTransferEvent(slot_id, @intCast(id)) orelse {
+        diagnostic = switch (bulk_stage) {
             .cbw => "USB BOT CBW timed out waiting for xHCI",
             .data => "USB BOT data timed out waiting for xHCI",
             .csw => "USB BOT CSW timed out waiting for xHCI",
-        } else if (completion_code == 6) switch (bulk_stage) {
+        };
+        return false;
+    };
+    const completion_code: u8 = @truncate(event.status >> 24);
+    const completed = completion_code == 1;
+    if (!completed) {
+        diagnostic = if (completion_code == 6) switch (bulk_stage) {
             .cbw => "USB BOT CBW endpoint STALL",
             .data => "USB BOT data endpoint STALL",
             .csw => "USB BOT CSW endpoint STALL",
@@ -1059,6 +1285,15 @@ pub fn init() bool {
     ready = false;
     storage_ready = false;
     ar9271_ready = false;
+    ar9271_radio_initialized = false;
+    ar9271_scan_active = false;
+    ar9271_scan_channel = 0;
+    ar9271_scan_deadline = 0;
+    radio_data_in_outstanding = false;
+    radio_data_in_failed = false;
+    radio_data_in_index = 0;
+    radio_data_in_cycle = 1;
+    deferred_event_count = 0;
     ar9271_port = 0xff;
     diagnostic = "xHCI: looking for controller";
     const device = blk: {
@@ -1203,12 +1438,18 @@ fn probeCapacity() bool {
 fn releaseStorageSlot() void {
     if (slot_id != 0) _ = runCommand(0, 0, (10 << 10) | (@as(u32, slot_id) << 24));
     slot_id = 0;
+    radio_data_in_outstanding = false;
+    radio_data_in_failed = false;
     storage_ready = false;
     storage_port = 0xff;
     storage_blocks = 0;
     mass_in_ep = 0;
     mass_out_ep = 0;
     ar9271_ready = false;
+    ar9271_radio_initialized = false;
+    ar9271_scan_active = false;
+    ar9271_scan_channel = 0;
+    ar9271_scan_deadline = 0;
     ar9271_port = 0xff;
 }
 
@@ -1282,6 +1523,7 @@ pub fn pollStorage() bool {
             if (ar9271_ready and @as(usize, ar9271_port) == port) {
                 releaseStorageSlot();
                 wifi.removeUsbDevice(0x0cf3, 0x9271);
+                ar9271_radio_initialized = false;
                 diagnostic = "AR9271 USB radio disconnected";
                 changed = true;
             }

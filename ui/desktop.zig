@@ -1583,7 +1583,11 @@ pub fn handleMousePress(x: u64, y: u64) void {
         if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
             const scan_y = bounds.y + 108;
             if (x >= bounds.x + bounds.w -| 126 and x < bounds.x + bounds.w -| 16 and y >= scan_y and y < scan_y + 30) {
-                notifications.show(wifi.scanResultText(wifi.scan()));
+                if (usb.startWifiScan()) {
+                    notifications.show(wifi.scanResultText(.started));
+                } else {
+                    notifications.show(if (wifi.scanStatus().scanning) "Wi-Fi scan is already running" else wifi.scanResultText(wifi.scan()));
+                }
                 return;
             }
             const slider_y = bounds.y + 194;
@@ -3123,7 +3127,30 @@ fn drawQuickSettings() void {
         var details: [64]u8 = undefined;
         const description = std.fmt.bufPrint(&details, "{s}  {s} {X}:{X}", .{ wifi.vendorName(device.vendor_id), @tagName(device.transport), device.vendor_id, device.device_id }) catch "Adapter detected";
         font.drawText(bounds.x + 22, bounds.y + 75, description, 1, muted);
-        font.drawText(bounds.x + 22, bounds.y + 92, "Nearby network scan unavailable", 1, muted);
+        const scan = wifi.scanStatus();
+        var scan_line: [64]u8 = undefined;
+        var name: [32]u8 = @splat(0);
+        var name_len: usize = 0;
+        const points = wifi.accessPoints();
+        if (points.len != 0) {
+            const first = points[0];
+            if (first.ssid_len == 0) {
+                @memcpy(name[0..6], "Hidden");
+                name_len = 6;
+            } else {
+                name_len = first.ssid_len;
+                for (first.ssid[0..name_len], 0..) |byte, index| name[index] = if (byte >= 32 and byte <= 126) byte else '?';
+            }
+        }
+        const scan_text = if (scan.scanning)
+            std.fmt.bufPrint(&scan_line, "Scanning channel {d}/13", .{scan.channel}) catch "Scanning Wi-Fi"
+        else if (scan.complete and scan.access_point_count == 0)
+            "No networks found"
+        else if (scan.complete)
+            std.fmt.bufPrint(&scan_line, "{d} found: {s}", .{ scan.access_point_count, name[0..name_len] }) catch "Scan complete"
+        else
+            "Ready to scan nearby networks";
+        font.drawText(bounds.x + 22, bounds.y + 92, scan_text, 1, muted);
     } else {
         font.drawText(bounds.x + 22, bounds.y + 75, "No adapter detected", 1, muted);
         font.drawText(bounds.x + 22, bounds.y + 92, "Nearby network scan unavailable", 1, muted);

@@ -51,11 +51,15 @@ pub fn init() void {
 
 /// Poll xHCI port connection bits and enumerate new mass-storage devices.
 pub fn poll() bool {
+    // AR9271 bulk-IN uses an outstanding asynchronous TRB. Drain its completion
+    // on every kernel polling pass, independently of slower USB hot-plug checks.
+    const rx_changed = xhci.pollAr9271Rx() != 0;
+    const scan_changed = xhci.pollAr9271Scan();
     const now = s.uptime();
-    if (now -| last_poll_tick < 100) return false;
+    if (now -| last_poll_tick < 100) return rx_changed or scan_changed;
     last_poll_tick = now;
     var current: u8 = 0;
-    var changed = false;
+    var changed = rx_changed or scan_changed;
     var attached = false;
     const previous_count = connected;
     const old_storage = storage_found;
@@ -81,6 +85,10 @@ pub fn poll() bool {
         notifications.show(if (attached) "USB device connected" else "USB device disconnected");
     }
     return true;
+}
+
+pub fn startWifiScan() bool {
+    return xhci.startAr9271Scan();
 }
 
 pub fn controllers() []const pci.Device {

@@ -10,7 +10,8 @@ pub const Adapter = struct {
     transport: enum { pci, usb },
 };
 
-pub const ScanResult = enum { no_adapter, driver_unavailable };
+pub const ScanResult = enum { no_adapter, driver_unavailable, started, failed };
+pub const ScanStatus = struct { scanning: bool, complete: bool, channel: u8, access_point_count: usize };
 
 /// Information extracted from a received 802.11 beacon or probe response.
 /// `ssid_len` is authoritative; SSIDs are byte strings and need not be UTF-8.
@@ -33,6 +34,25 @@ pub const Ar9271EepromInfo = struct {
     tx_mask: u8,
     tx_gain_type: u8,
     word_count: u16,
+    board: Ar9271BoardInfo,
+};
+
+/// Receive-side board calibration fields from the AR9271 4-kbit modal header.
+/// These values are applied to PHY registers after the base INI tables.
+pub const Ar9271BoardInfo = struct {
+    antenna_control_chain0: u32,
+    antenna_control_common: u32,
+    switch_settling: u8,
+    tx_rx_attenuation: u8,
+    rx_tx_margin: u8,
+    adc_desired_size: u8,
+    pga_desired_size: u8,
+    iq_cal_i: u8,
+    iq_cal_q: u8,
+    bsw_attenuation: u8,
+    bsw_margin: u8,
+    xatten2_db: u8,
+    xatten2_margin: u8,
 };
 
 const capacity = 16;
@@ -50,9 +70,13 @@ var ar9271_runtime_endpoints_ready = false;
 var ar9271_htc_ready = false;
 var ar9271_register_interface_ready = false;
 var ar9271_eeprom_ready = false;
+var ar9271_radio_initialized = false;
 var ar9271_eeprom_words: [ar9271_eeprom_capacity]u16 = @splat(0);
 var ar9271_eeprom_word_count: usize = 0;
 var ar9271_eeprom_info: ?Ar9271EepromInfo = null;
+var scan_active = false;
+var scan_complete = false;
+var current_scan_channel: u8 = 0;
 
 /// Refresh the wireless PCI inventory after `pci.init()`.
 pub fn init() void {
@@ -63,6 +87,10 @@ pub fn init() void {
     ar9271_htc_ready = false;
     ar9271_register_interface_ready = false;
     ar9271_eeprom_ready = false;
+    ar9271_radio_initialized = false;
+    scan_active = false;
+    scan_complete = false;
+    current_scan_channel = 0;
     ar9271_eeprom_word_count = 0;
     ar9271_eeprom_info = null;
     for (pci.devices()) |device| {
@@ -109,6 +137,10 @@ pub fn resetAr9271State() void {
     ar9271_htc_ready = false;
     ar9271_register_interface_ready = false;
     ar9271_eeprom_ready = false;
+    ar9271_radio_initialized = false;
+    scan_active = false;
+    scan_complete = false;
+    current_scan_channel = 0;
     ar9271_eeprom_word_count = 0;
     ar9271_eeprom_info = null;
     @memset(&ar9271_eeprom_words, 0);
@@ -129,6 +161,36 @@ pub fn markAr9271RegisterInterfaceReady() void {
 
 pub fn markAr9271EepromReady() void {
     ar9271_eeprom_ready = true;
+}
+
+pub fn markAr9271RadioInitialized() void {
+    ar9271_radio_initialized = true;
+}
+
+pub fn ar9271CanScan() bool {
+    return ar9271_radio_initialized;
+}
+
+pub fn beginAr9271Scan() bool {
+    if (!ar9271_radio_initialized or scan_active) return false;
+    clearAccessPoints();
+    scan_active = true;
+    scan_complete = false;
+    current_scan_channel = 1;
+    return true;
+}
+
+pub fn setAr9271ScanChannel(channel: u8) void {
+    current_scan_channel = channel;
+}
+
+pub fn finishAr9271Scan() void {
+    scan_active = false;
+    scan_complete = true;
+}
+
+pub fn scanStatus() ScanStatus {
+    return .{ .scanning = scan_active, .complete = scan_complete, .channel = current_scan_channel, .access_point_count = access_point_count };
 }
 
 /// Validate and retain the 4-Kbit AR9271 EEPROM image after endian
@@ -162,6 +224,26 @@ pub fn acceptAr9271Eeprom(words: []const u16) bool {
     const tx_gain_type: u8 = @truncate(words[15] >> 8);
     if (rx_mask == 0 or tx_mask == 0 or tx_gain_type > 1) return false;
 
+    // The 4-kbit image stores 20 bytes of customer data after its 32-byte
+    // base header, so the packed modal header starts at word 26.
+    const modal_word: usize = 26;
+    if (count_words < modal_word + 18) return false;
+    const board = Ar9271BoardInfo{
+        .antenna_control_chain0 = readEepromU32(words, modal_word),
+        .antenna_control_common = readEepromU32(words, modal_word + 2),
+        .switch_settling = eepromByte(words, modal_word, 9),
+        .tx_rx_attenuation = eepromByte(words, modal_word, 10),
+        .rx_tx_margin = eepromByte(words, modal_word, 11),
+        .adc_desired_size = eepromByte(words, modal_word, 12),
+        .pga_desired_size = eepromByte(words, modal_word, 13),
+        .iq_cal_i = eepromByte(words, modal_word, 22),
+        .iq_cal_q = eepromByte(words, modal_word, 23),
+        .bsw_attenuation = eepromByte(words, modal_word, 31),
+        .bsw_margin = eepromByte(words, modal_word, 32),
+        .xatten2_db = eepromByte(words, modal_word, 34),
+        .xatten2_margin = eepromByte(words, modal_word, 35),
+    };
+
     @memset(&ar9271_eeprom_words, 0);
     @memcpy(ar9271_eeprom_words[0..count_words], words[0..count_words]);
     ar9271_eeprom_word_count = count_words;
@@ -172,9 +254,19 @@ pub fn acceptAr9271Eeprom(words: []const u16) bool {
         .tx_mask = tx_mask,
         .tx_gain_type = tx_gain_type,
         .word_count = @intCast(count_words),
+        .board = board,
     };
     ar9271_eeprom_ready = true;
     return true;
+}
+
+fn eepromByte(words: []const u16, start_word: usize, byte_offset: usize) u8 {
+    const word = words[start_word + byte_offset / 2];
+    return if ((byte_offset & 1) == 0) @truncate(word) else @truncate(word >> 8);
+}
+
+fn readEepromU32(words: []const u16, word_offset: usize) u32 {
+    return @as(u32, words[word_offset]) | (@as(u32, words[word_offset + 1]) << 16);
 }
 
 pub fn ar9271EepromInfo() ?Ar9271EepromInfo {
@@ -326,6 +418,7 @@ pub fn ingestManagementFrame(frame: []const u8, rssi_dbm: i8) FrameResult {
     if (!has_ssid) return .malformed;
 
     ap.security = if (has_rsn and has_wpa3_akm and has_wpa2_akm) .mixed else if (has_rsn and has_wpa3_akm) .wpa3 else if (has_rsn) .wpa2 else if (has_wpa) .wpa else if (has_legacy_privacy) .wep else .open;
+    if (ap.channel == 0 and scan_active) ap.channel = current_scan_channel;
 
     for (access_point_inventory[0..access_point_count]) |*existing| {
         if (!std.mem.eql(u8, &existing.bssid, &ap.bssid)) continue;
@@ -390,6 +483,7 @@ pub fn vendorName(vendor_id: u16) []const u8 {
 
 pub fn description() []const u8 {
     if (count == 0) return "No supported Wi-Fi adapter detected";
+    if (ar9271_radio_initialized) return if (scan_active) "AR9271 passive scan in progress" else "AR9271 receive path ready";
     if (ar9271_eeprom_ready) return "AR9271 EEPROM validated; radio calibration and channel setup pending";
     if (ar9271_register_interface_ready) return "AR9271 firmware and WMI register link ready; radio initialization pending";
     if (ar9271_htc_ready) return "AR9271 HTC link ready; WMI initialization pending";
@@ -398,16 +492,19 @@ pub fn description() []const u8 {
     return "Wi-Fi adapter detected; scanning/connection driver unavailable";
 }
 
-/// Try to start a scan. PCI discovery is available, but 802.11 scanning needs
-/// a chipset-specific radio driver and is deliberately reported as unavailable
-/// until one is implemented.
+/// Report scan capability for the selected adapter. The actual channel sweep
+/// is scheduled by the xHCI driver via `beginAr9271Scan`.
 pub fn scan() ScanResult {
-    return if (count == 0) .no_adapter else .driver_unavailable;
+    if (count == 0) return .no_adapter;
+    if (scan_active) return .started;
+    return if (ar9271_radio_initialized) .failed else .driver_unavailable;
 }
 
 pub fn scanResultText(result: ScanResult) []const u8 {
     return switch (result) {
         .no_adapter => "No Wi-Fi adapter detected",
+        .started => "Scanning nearby Wi-Fi networks",
+        .failed => "Wi-Fi scan could not be started",
         .driver_unavailable => if (ar9271_eeprom_ready) "AR9271 EEPROM is valid; radio calibration and channel scanning are incomplete" else if (ar9271_register_interface_ready) "AR9271 WMI register link works; EEPROM and radio initialization are incomplete" else if (ar9271_htc_ready) "AR9271 HTC link works; WMI initialization is incomplete" else if (ar9271_runtime_endpoints_ready) "AR9271 USB is ready, but HTC/WMI radio initialization is incomplete" else if (ar9271_firmware_loaded) "AR9271 runtime USB interface is not ready yet" else "Wi-Fi scan needs a chipset driver",
     };
 }
