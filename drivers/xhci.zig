@@ -45,8 +45,14 @@ var radio_buffer: [4096]u8 align(64) = @splat(0);
 var radio_data_buffer: [4096]u8 align(64) = @splat(0);
 var htc_tx_buffer: [512]u8 align(64) = @splat(0);
 var radio_control_ep: u8 = 0;
+var radio_beacon_ep: u8 = 0;
+var radio_cab_ep: u8 = 0;
+var radio_uapsd_ep: u8 = 0;
 var radio_management_ep: u8 = 0;
 var radio_data_be_ep: u8 = 0;
+var radio_data_bk_ep: u8 = 0;
+var radio_data_vi_ep: u8 = 0;
+var radio_data_vo_ep: u8 = 0;
 var radio_wmi_seq_no: u16 = 0;
 var control_buffer: [4096]u8 align(64) = @splat(0);
 var bulk_buffer: [4096]u8 align(64) = @splat(0);
@@ -539,12 +545,18 @@ fn initializeAr9271Htc() bool {
         return false;
     }
 
-    // Connect the WMI, management, and best-effort data services before HTC
-    // setup completes. The target assigns endpoint IDs; retain those IDs
-    // instead of assuming a fixed service-to-endpoint mapping.
+    // Establish the complete ath9k_htc service set, in the order expected by
+    // the firmware. Keep target-assigned HTC endpoint IDs rather than assuming
+    // a fixed service-to-endpoint mapping.
     radio_control_ep = connectAr9271Service(0x0100, 3, 4) orelse return false;
+    radio_beacon_ep = connectAr9271Service(0x0101, 2, 1) orelse return false;
+    radio_cab_ep = connectAr9271Service(0x0102, 2, 1) orelse return false;
+    radio_uapsd_ep = connectAr9271Service(0x0103, 2, 1) orelse return false;
     radio_management_ep = connectAr9271Service(0x0104, 2, 1) orelse return false;
+    radio_data_vo_ep = connectAr9271Service(0x0105, 2, 1) orelse return false;
+    radio_data_vi_ep = connectAr9271Service(0x0106, 2, 1) orelse return false;
     radio_data_be_ep = connectAr9271Service(0x0107, 2, 1) orelse return false;
+    radio_data_bk_ep = connectAr9271Service(0x0108, 2, 1) orelse return false;
 
     // Set bulk transmit credits, then complete HTC setup as the target expects.
     const pipe_config = [_]u8{ 1, 33 };
