@@ -1622,21 +1622,32 @@ pub fn init() bool {
     }
     ready = true;
     diagnostic = "xHCI running; scanning USB ports";
-    // Enumerate connected ports in order and keep the first BOT storage device.
+    // Search every connected port for the supported Wi-Fi adapter before
+    // choosing USB storage. This controller currently retains one live slot;
+    // keeping the AR9271 slot is necessary for its asynchronous RX ring.
     attempted_ports = 0;
+    var storage_candidate: ?usize = null;
     for (0..max_usb_ports) |port| if ((read32(op + 0x400 + port * 0x10) & 1) != 0) {
         attempted_ports |= @as(u64, 1) << @intCast(port);
         if (enumerateStorage(port)) {
             if (ar9271_ready) return true;
-            storage_ready = probeCapacity();
-            if (storage_ready) {
-                diagnostic = "USB Mass Storage ready (SCSI block size 512)";
-                storage_port = @intCast(port);
-                return true;
+            if (probeCapacity()) {
+                storage_candidate = port;
             }
             releaseStorageSlot();
         }
     };
+    if (storage_candidate) |port| {
+        // Re-enumerate the candidate after the Wi-Fi search, since its first
+        // probe was intentionally released to free the controller slot.
+        if (enumerateStorage(port) and !ar9271_ready and probeCapacity()) {
+            storage_ready = true;
+            storage_port = @intCast(port);
+            diagnostic = "USB Mass Storage ready (SCSI block size 512)";
+            return true;
+        }
+        if (slot_id != 0) releaseStorageSlot();
+    }
     return true;
 }
 
@@ -1777,7 +1788,7 @@ pub fn pollStorage() bool {
             }
             continue;
         }
-        if ((attempted_ports & bit) != 0 or storage_ready) continue;
+        if ((attempted_ports & bit) != 0 or storage_ready or ar9271_ready) continue;
         attempted_ports |= bit;
         if (enumerateStorage(port)) {
             if (ar9271_ready) {
