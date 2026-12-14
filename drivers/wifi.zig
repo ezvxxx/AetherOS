@@ -1,5 +1,6 @@
 //! Wi-Fi adapter inventory and AR9271 firmware state.
 const pci = @import("pci.zig");
+const std = @import("std");
 
 pub const ar9271_firmware = @embedFile("../assets/firmware/ath9k_htc/htc_9271-1.4.0.fw");
 
@@ -11,9 +12,26 @@ pub const Adapter = struct {
 
 pub const ScanResult = enum { no_adapter, driver_unavailable };
 
+/// Information extracted from a received 802.11 beacon or probe response.
+/// `ssid_len` is authoritative; SSIDs are byte strings and need not be UTF-8.
+pub const AccessPoint = struct {
+    bssid: [6]u8,
+    ssid: [32]u8,
+    ssid_len: u8,
+    channel: u8,
+    rssi_dbm: i8,
+    security: Security,
+};
+
+pub const Security = enum { open, wep, wpa, wpa2, wpa3, mixed, unknown };
+pub const FrameResult = enum { added, updated, ignored, malformed };
+
 const capacity = 16;
+const access_point_capacity = 64;
 var inventory: [capacity]Adapter = undefined;
 var count: usize = 0;
+var access_point_inventory: [access_point_capacity]AccessPoint = undefined;
+var access_point_count: usize = 0;
 var ar9271_firmware_loaded = false;
 var ar9271_runtime_endpoints_ready = false;
 var ar9271_htc_ready = false;
@@ -22,6 +40,7 @@ var ar9271_register_interface_ready = false;
 /// Refresh the wireless PCI inventory after `pci.init()`.
 pub fn init() void {
     count = 0;
+    clearAccessPoints();
     ar9271_firmware_loaded = false;
     ar9271_runtime_endpoints_ready = false;
     ar9271_htc_ready = false;
@@ -101,6 +120,120 @@ pub fn ar9271EndpointsConfigured() bool {
 
 pub fn adapters() []const Adapter {
     return inventory[0..count];
+}
+
+/// Current access points received by the AR9271 RX path. The scan path must
+/// clear the list before tuning channels and ingest each received MPDU here.
+pub fn accessPoints() []const AccessPoint {
+    return access_point_inventory[0..access_point_count];
+}
+
+pub fn clearAccessPoints() void {
+    access_point_count = 0;
+}
+
+/// Parse an 802.11 management frame (starting at Frame Control, without
+/// radiotap or HTC headers). This deliberately accepts only beacons and probe
+/// responses, validates every information-element boundary, and never trusts
+/// device-provided lengths. `rssi_dbm` comes from the future RX descriptor.
+pub fn ingestManagementFrame(frame: []const u8, rssi_dbm: i8) FrameResult {
+    if (frame.len < 24) return .malformed;
+    const frame_control = le16(frame, 0);
+    const frame_type = (frame_control >> 2) & 0x3;
+    const subtype = (frame_control >> 4) & 0xf;
+    if (frame_type != 0 or (subtype != 8 and subtype != 5)) return .ignored;
+    if (frame.len < 36) return .malformed; // header + timestamp + interval + capabilities
+
+    var ap: AccessPoint = .{
+        .bssid = frame[16..22].*,
+        .ssid = @splat(0),
+        .ssid_len = 0,
+        .channel = 0,
+        .rssi_dbm = rssi_dbm,
+        .security = .open,
+    };
+    var has_ssid = false;
+    var has_rsn = false;
+    var has_wpa = false;
+    var has_wpa3_akm = false;
+    var has_wpa2_akm = false;
+    const has_legacy_privacy = (le16(frame, 34) & 0x0010) != 0;
+
+    var offset: usize = 36;
+    while (offset < frame.len) {
+        if (frame.len - offset < 2) return .malformed;
+        const id = frame[offset];
+        const length: usize = frame[offset + 1];
+        offset += 2;
+        if (length > frame.len - offset) return .malformed;
+        const value = frame[offset .. offset + length];
+        switch (id) {
+            0 => {
+                if (length > ap.ssid.len) return .malformed;
+                @memcpy(ap.ssid[0..length], value);
+                ap.ssid_len = @intCast(length);
+                has_ssid = true;
+            },
+            3 => if (length >= 1) {
+                ap.channel = value[0];
+            },
+            48 => {
+                has_rsn = true;
+                if (rsnHasSae(value)) has_wpa3_akm = true;
+                if (rsnHasPsk(value)) has_wpa2_akm = true;
+            },
+            221 => if (length >= 4 and value[0] == 0x00 and value[1] == 0x50 and value[2] == 0xf2 and value[3] == 0x01) {
+                has_wpa = true;
+            },
+            else => {},
+        }
+        offset += length;
+    }
+    if (!has_ssid) return .malformed;
+
+    ap.security = if (has_rsn and has_wpa3_akm and has_wpa2_akm) .mixed else if (has_rsn and has_wpa3_akm) .wpa3 else if (has_rsn) .wpa2 else if (has_wpa) .wpa else if (has_legacy_privacy) .wep else .open;
+
+    for (access_point_inventory[0..access_point_count]) |*existing| {
+        if (!std.mem.eql(u8, &existing.bssid, &ap.bssid)) continue;
+        existing.* = ap;
+        return .updated;
+    }
+    if (access_point_count == access_point_inventory.len) return .ignored;
+    access_point_inventory[access_point_count] = ap;
+    access_point_count += 1;
+    return .added;
+}
+
+fn le16(bytes: []const u8, offset: usize) u16 {
+    return @as(u16, bytes[offset]) | (@as(u16, bytes[offset + 1]) << 8);
+}
+
+fn rsnHasSae(ie: []const u8) bool {
+    return rsnHasAkm(ie, 8); // SAE AKM suite type 8
+}
+
+fn rsnHasPsk(ie: []const u8) bool {
+    return rsnHasAkm(ie, 2); // PSK AKM suite type 2
+}
+
+fn rsnHasAkm(ie: []const u8, suite_type: u8) bool {
+    // RSN body: version, group cipher, pairwise count/list, AKM count/list.
+    if (ie.len < 8 or le16(ie, 0) != 1) return false;
+    var offset: usize = 2 + 4;
+    if (offset + 2 > ie.len) return false;
+    const pairwise_count = le16(ie, offset);
+    offset += 2;
+    if (pairwise_count > (ie.len - offset) / 4) return false;
+    offset += @as(usize, pairwise_count) * 4;
+    if (offset + 2 > ie.len) return false;
+    const akm_count = le16(ie, offset);
+    offset += 2;
+    if (akm_count > (ie.len - offset) / 4) return false;
+    for (0..akm_count) |i| {
+        const suite = offset + i * 4;
+        if (ie[suite] == 0x00 and ie[suite + 1] == 0x0f and ie[suite + 2] == 0xac and ie[suite + 3] == suite_type) return true;
+    }
+    return false;
 }
 
 pub fn vendorName(vendor_id: u16) []const u8 {
