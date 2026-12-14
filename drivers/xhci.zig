@@ -564,12 +564,24 @@ fn configureAr9271Endpoints(port: usize, speed: u8) bool {
                 else => false,
             };
             if (valid and packet != 0) {
-                found |= switch (address) { 0x01 => 1, 0x82 => 2, 0x83 => 4, 0x04 => 8, else => 0 };
+                found |= switch (address) {
+                    0x01 => 1,
+                    0x82 => 2,
+                    0x83 => 4,
+                    0x04 => 8,
+                    else => 0,
+                };
                 switch (address) {
                     0x01 => bulk_out_packet = packet,
                     0x82 => bulk_in_packet = packet,
-                    0x83 => { intr_in_packet = packet; intr_in_interval = interval; },
-                    0x04 => { intr_out_packet = packet; intr_out_interval = interval; },
+                    0x83 => {
+                        intr_in_packet = packet;
+                        intr_in_interval = interval;
+                    },
+                    0x04 => {
+                        intr_out_packet = packet;
+                        intr_out_interval = interval;
+                    },
                     else => {},
                 }
             }
@@ -676,7 +688,9 @@ fn initializeAr9271Htc() bool {
 fn connectAr9271Service(service_id: u16, downlink_pipe: u8, uplink_pipe: u8) ?u8 {
     const request = [_]u8{
         @truncate(service_id >> 8), @truncate(service_id),
-        0, 0, downlink_pipe, uplink_pipe, 0, 0,
+        0,                          0,
+        downlink_pipe,              uplink_pipe,
+        0,                          0,
     };
     if (!sendHtcMessage(2, &request)) {
         diagnostic = "AR9271 HTC service request failed";
@@ -887,7 +901,6 @@ fn waitAr9271Register(address: u32, mask: u32, expected: u32) bool {
 /// to discover beacons and probe responses.
 fn initializeAr9271Radio() bool {
     const eeprom = wifi.ar9271EepromInfo() orelse return false;
-    const board = eeprom.board;
     if (!resetAndStartAr9271Clock()) {
         diagnostic = "AR9271 RTC/MAC reset or PLL bring-up failed";
         return false;
@@ -896,7 +909,7 @@ fn initializeAr9271Radio() bool {
         diagnostic = "AR9271 base PHY tables could not be applied";
         return false;
     }
-    if (!applyAr9271ReceiveCalibration(board)) {
+    if (!applyAr9271ReceiveCalibration(eeprom)) {
         diagnostic = "AR9271 EEPROM receive calibration failed";
         return false;
     }
@@ -916,10 +929,41 @@ fn initializeAr9271Radio() bool {
         diagnostic = "AR9271 START_RECV failed";
         return false;
     }
+    if (!createAr9271MonitorInterface(eeprom.mac)) {
+        diagnostic = "AR9271 monitor interface setup failed";
+        return false;
+    }
     return true;
 }
 
-fn applyAr9271ReceiveCalibration(board: wifi.Ar9271BoardInfo) bool {
+/// Create the HTC firmware's monitor VAP and its self station entry. Without
+/// this, firmware can filter out beacons for networks we are not associated
+/// with, even though the host bulk-IN endpoint is active.
+fn createAr9271MonitorInterface(mac: [6]u8) bool {
+    var vif: [12]u8 = @splat(0);
+    vif[0] = 0; // first virtual interface
+    vif[1] = 8; // HTC_M_MONITOR
+    @memcpy(vif[2..8], &mac);
+    putBe16(&vif, 9, 2304); // standard RTS threshold
+    var response: [8]u8 = undefined;
+    var response_len: usize = 0;
+    if (!wmiCommand(0x013, &vif, &response, &response_len)) return false; // WMI_VAP_CREATE_CMDID
+
+    var station: [22]u8 = @splat(0);
+    @memcpy(station[0..6], &mac);
+    station[12] = 0; // station index
+    station[13] = 0; // VAP index
+    station[14] = 1; // is_vif_sta
+    putBe16(&station, 19, 0xffff); // max AMPDU
+    if (wmiCommand(0x010, &station, &response, &response_len)) return true; // WMI_NODE_CREATE_CMDID
+
+    // Roll back the VAP if the self-node command failed.
+    if (!wmiCommand(0x012, &vif, &response, &response_len)) diagnostic = "AR9271 monitor station failed; VAP rollback also failed";
+    return false;
+}
+
+fn applyAr9271ReceiveCalibration(eeprom: wifi.Ar9271EepromInfo) bool {
+    const board = eeprom.board;
     if (board.antenna_control_chain0 == 0xffff_ffff or board.antenna_control_common == 0xffff_ffff) return false;
     if (!wmiWriteRegister(0x9960, board.antenna_control_chain0)) return false; // AR_PHY_SWITCH_CHAIN_0
     if (!wmiWriteRegister(0x9964, board.antenna_control_common)) return false; // AR_PHY_SWITCH_COM
@@ -931,14 +975,17 @@ fn applyAr9271ReceiveCalibration(board: wifi.Ar9271BoardInfo) bool {
     // 4-kbit EEPROM path. AR9271 itself is 1x1; the mirror is harmless and
     // keeps the shared register setup consistent with its silicon layout.
     for ([_]u32{ 0x9848, 0xa848 }) |address| {
-        if (!wmiSetField(address, 0x0000_3f80, 7, board.tx_rx_attenuation)) return false;
+        const tx_rx_attenuation = if ((eeprom.version & 0x0fff) >= 3) board.tx_rx_attenuation else 23;
+        if (!wmiSetField(address, 0x0000_3f80, 7, tx_rx_attenuation)) return false;
         if (!wmiSetField(address, 0x001f_c000, 14, board.rx_tx_margin)) return false;
     }
-    for ([_]u32{ 0xa20c, 0xb20c }) |address| {
-        if (!wmiSetField(address, 0x0000_003f, 0, board.bsw_attenuation)) return false;
-        if (!wmiSetField(address, 0x0001_f000, 12, board.bsw_margin)) return false;
-        if (!wmiSetField(address, 0x0000_0fc0, 6, board.xatten2_db)) return false;
-        if (!wmiSetField(address, 0x003e_0000, 17, board.xatten2_margin)) return false;
+    if ((eeprom.version & 0x0fff) >= 3) {
+        for ([_]u32{ 0xa20c, 0xb20c }) |address| {
+            if (!wmiSetField(address, 0x0000_001f, 0, board.bsw_attenuation)) return false;
+            if (!wmiSetField(address, 0x0000_3c00, 10, board.bsw_margin)) return false;
+            if (!wmiSetField(address, 0x0000_0fc0, 6, board.xatten2_db)) return false;
+            if (!wmiSetField(address, 0x003e_0000, 17, board.xatten2_margin)) return false;
+        }
     }
     if (!wmiSetField(0x9920, 0x0000_001f, 0, board.iq_cal_q)) return false;
     if (!wmiSetField(0x9920, 0x0000_07e0, 5, board.iq_cal_i)) return false;
@@ -966,11 +1013,31 @@ fn tuneAr9271Channel(channel: u8) bool {
     return wmiWriteRegister(0x9874, synth_control);
 }
 
+/// Switch the active receive channel in firmware order. The RX engine is
+/// stopped and drained before touching the synthesizer, then restarted after
+/// the PLL has had time to settle.
+fn switchAr9271ReceiveChannel(channel: u8) bool {
+    if (!wmiStopReceive()) return false;
+    if (!wmiFlushReceive()) {
+        _ = wmiStartReceive();
+        return false;
+    }
+    if (!tuneAr9271Channel(channel)) {
+        _ = wmiStartReceive();
+        return false;
+    }
+    if (!waitAr9271Ticks(1)) {
+        _ = wmiStartReceive();
+        return false;
+    }
+    return wmiStartReceive();
+}
+
 /// Start a passive scan on 2.4 GHz channels 1..13. Channel dwell is scheduled
 /// across main-loop polls so drawing, keyboard input, and Ethernet stay live.
 pub fn startAr9271Scan() bool {
     if (!ar9271_radio_initialized or ar9271_scan_active or !wifi.beginAr9271Scan()) return false;
-    if (!tuneAr9271Channel(1)) {
+    if (!switchAr9271ReceiveChannel(1)) {
         ar9271_scan_active = false;
         wifi.finishAr9271Scan();
         diagnostic = "AR9271 could not tune channel 1";
@@ -988,7 +1055,7 @@ pub fn pollAr9271Scan() bool {
     if (!ar9271_scan_active or kernel_state.uptime() < ar9271_scan_deadline) return false;
     if (ar9271_scan_channel < 13) {
         const next_channel = ar9271_scan_channel + 1;
-        if (!tuneAr9271Channel(next_channel)) {
+        if (!switchAr9271ReceiveChannel(next_channel)) {
             ar9271_scan_active = false;
             wifi.finishAr9271Scan();
             diagnostic = "AR9271 channel sweep stopped after a tune failure";
@@ -1001,7 +1068,7 @@ pub fn pollAr9271Scan() bool {
     }
     ar9271_scan_active = false;
     wifi.finishAr9271Scan();
-    if (!tuneAr9271Channel(1)) diagnostic = "AR9271 scan finished; return-to-channel-1 tune failed";
+    if (!switchAr9271ReceiveChannel(1)) diagnostic = "AR9271 scan finished; return-to-channel-1 tune failed";
     return true;
 }
 
@@ -1036,6 +1103,18 @@ fn wmiStartReceive() bool {
     var response: [8]u8 = undefined;
     var response_len: usize = 0;
     return wmiCommand(0x00c, &.{}, &response, &response_len); // WMI_START_RECV_CMDID
+}
+
+fn wmiStopReceive() bool {
+    var response: [8]u8 = undefined;
+    var response_len: usize = 0;
+    return wmiCommand(0x00d, &.{}, &response, &response_len); // WMI_STOP_RECV_CMDID
+}
+
+fn wmiFlushReceive() bool {
+    var response: [8]u8 = undefined;
+    var response_len: usize = 0;
+    return wmiCommand(0x00e, &.{}, &response, &response_len); // WMI_FLUSH_RECV_CMDID
 }
 
 fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
