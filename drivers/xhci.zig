@@ -34,11 +34,15 @@ var bulk_in_ring: [trb_count]Trb align(64) = @splat(.{});
 var bulk_out_ring: [trb_count]Trb align(64) = @splat(.{});
 var radio_intr_in_ring: [trb_count]Trb align(64) = @splat(.{});
 var radio_intr_out_ring: [trb_count]Trb align(64) = @splat(.{});
+var radio_data_in_ring: [trb_count]Trb align(64) = @splat(.{});
 var radio_intr_in_index: usize = 0;
 var radio_intr_in_cycle: u1 = 1;
 var radio_intr_out_index: usize = 0;
 var radio_intr_out_cycle: u1 = 1;
+var radio_data_in_index: usize = 0;
+var radio_data_in_cycle: u1 = 1;
 var radio_buffer: [4096]u8 align(64) = @splat(0);
+var radio_data_buffer: [4096]u8 align(64) = @splat(0);
 var htc_tx_buffer: [512]u8 align(64) = @splat(0);
 var radio_control_ep: u8 = 0;
 var radio_wmi_seq_no: u16 = 0;
@@ -465,6 +469,7 @@ fn configureAr9271Endpoints(port: usize, speed: u8) bool {
     @memset(&bulk_out_ring, .{});
     @memset(&radio_intr_in_ring, .{});
     @memset(&radio_intr_out_ring, .{});
+    @memset(&radio_data_in_ring, .{});
     bulk_in_index = 0;
     bulk_out_index = 0;
     bulk_in_cycle = 1;
@@ -473,6 +478,8 @@ fn configureAr9271Endpoints(port: usize, speed: u8) bool {
     radio_intr_out_index = 0;
     radio_intr_in_cycle = 1;
     radio_intr_out_cycle = 1;
+    radio_data_in_index = 0;
+    radio_data_in_cycle = 1;
 
     // Build one input context for all four pipes and preserve the addressed
     // device slot. Endpoint context IDs are derived from USB endpoint number
@@ -486,7 +493,7 @@ fn configureAr9271Endpoints(port: usize, speed: u8) bool {
     const intr_interval_in: u8 = if (speed >= 3) intr_in_interval -| 1 else 3;
     const intr_interval_out: u8 = if (speed >= 3) intr_out_interval -| 1 else 3;
     setRadioEndpointContext(1, bulk_out_packet, 2, @intFromPtr(&bulk_out_ring), 0);
-    setRadioEndpointContext(4, bulk_in_packet, 6, @intFromPtr(&bulk_in_ring), 0);
+    setRadioEndpointContext(4, bulk_in_packet, 6, @intFromPtr(&radio_data_in_ring), 0);
     setRadioEndpointContext(6, intr_in_packet, 7, @intFromPtr(&radio_intr_in_ring), intr_interval_in);
     setRadioEndpointContext(7, intr_out_packet, 3, @intFromPtr(&radio_intr_out_ring), intr_interval_out);
     const configured = runCommand(@intFromPtr(&input_context), 0, (12 << 10) | (@as(u32, slot_id) << 24));
@@ -658,6 +665,52 @@ fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
     const actual = if (residual > bytes.len) 0 else bytes.len - residual;
     if (input and actual != 0) @memcpy(bytes[0..actual], radio_buffer[0..actual]);
     return actual;
+}
+
+/// Read one AR9271 WLAN bulk-IN transfer and feed complete HTC/RX frames to
+/// the Wi-Fi parser. The radio must already be initialized and receiving;
+/// this function only drains USB data and does not tune or start the RF.
+pub fn pollAr9271Rx() usize {
+    if (!ar9271_ready or slot_id == 0 or !wifi.ar9271EndpointsConfigured()) return 0;
+    const endpoint_id: usize = 4; // xHCI endpoint context for USB endpoint 2 IN.
+    @memset(&radio_data_buffer, 0);
+    radio_data_in_ring[radio_data_in_index] = .{
+        .parameter = @intFromPtr(&radio_data_buffer),
+        .status = @intCast(radio_data_buffer.len),
+        .control = (1 << 10) | (1 << 5) | @as(u32, radio_data_in_cycle),
+    };
+    radio_data_in_index += 1;
+    if (radio_data_in_index == trb_count - 1) {
+        radio_data_in_ring[radio_data_in_index] = .{
+            .parameter = @intFromPtr(&radio_data_in_ring),
+            .status = 0,
+            .control = (6 << 10) | 2 | @as(u32, radio_data_in_cycle),
+        };
+        radio_data_in_index = 0;
+        radio_data_in_cycle ^= 1;
+    }
+    write32(doorbell_offset + @as(u32, slot_id) * 4, @intCast(endpoint_id));
+    var spins: usize = 0;
+    while (spins < 32) : (spins += 1) {
+        const event = nextEvent() orelse {
+            diagnostic = "AR9271 WLAN receive transfer timed out";
+            return 0;
+        };
+        if (((event.control >> 10) & 0x3f) != 32 or
+            ((event.control >> 24) & 0xff) != slot_id or
+            ((event.control >> 16) & 0x1f) != endpoint_id) continue;
+        const completion = @as(u8, @truncate(event.status >> 24));
+        if (completion != 1 and completion != 13) {
+            diagnostic = if (completion == 6) "AR9271 WLAN bulk-IN endpoint stalled" else "AR9271 WLAN receive transfer failed";
+            return 0;
+        }
+        const residual: usize = event.status & 0x00ff_ffff;
+        if (residual > radio_data_buffer.len) return 0;
+        const actual = radio_data_buffer.len - residual;
+        return wifi.ingestAr9271RxStream(radio_data_buffer[0..actual]);
+    }
+    diagnostic = "AR9271 WLAN receive event was not found";
+    return 0;
 }
 
 fn putBe16(bytes: []u8, offset: usize, value: u16) void {

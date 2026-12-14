@@ -28,10 +28,13 @@ pub const FrameResult = enum { added, updated, ignored, malformed };
 
 const capacity = 16;
 const access_point_capacity = 64;
+const rx_stream_capacity = 8192;
 var inventory: [capacity]Adapter = undefined;
 var count: usize = 0;
 var access_point_inventory: [access_point_capacity]AccessPoint = undefined;
 var access_point_count: usize = 0;
+var rx_stream: [rx_stream_capacity]u8 = undefined;
+var rx_stream_len: usize = 0;
 var ar9271_firmware_loaded = false;
 var ar9271_runtime_endpoints_ready = false;
 var ar9271_htc_ready = false;
@@ -88,6 +91,7 @@ pub fn resetAr9271State() void {
     ar9271_runtime_endpoints_ready = false;
     ar9271_htc_ready = false;
     ar9271_register_interface_ready = false;
+    clearAccessPoints();
 }
 
 pub fn markAr9271HtcReady() void {
@@ -130,6 +134,61 @@ pub fn accessPoints() []const AccessPoint {
 
 pub fn clearAccessPoints() void {
     access_point_count = 0;
+    rx_stream_len = 0;
+}
+
+/// Consume AR9271 USB WLAN bulk-stream bytes. The stream uses
+/// [LE16 packet length][LE16 0x4e00 tag][HTC packet][4-byte padding].
+/// Partial packets are retained across calls; malformed lengths reset the
+/// stream to avoid scanning arbitrary bytes as frames.
+pub fn ingestAr9271RxStream(bytes: []const u8) usize {
+    if (bytes.len > rx_stream.len - rx_stream_len) {
+        rx_stream_len = 0;
+        return 0;
+    }
+    @memcpy(rx_stream[rx_stream_len .. rx_stream_len + bytes.len], bytes);
+    rx_stream_len += bytes.len;
+
+    var offset: usize = 0;
+    var accepted: usize = 0;
+    while (rx_stream_len - offset >= 4) {
+        const packet_len: usize = @as(usize, rx_stream[offset]) | (@as(usize, rx_stream[offset + 1]) << 8);
+        const tag = @as(u16, rx_stream[offset + 2]) | (@as(u16, rx_stream[offset + 3]) << 8);
+        if (tag != 0x4e00 or packet_len < 8 or packet_len > rx_stream.len - 4) {
+            rx_stream_len = 0;
+            return accepted;
+        }
+        const padded_len = (packet_len + 3) & ~@as(usize, 3);
+        const record_len = 4 + padded_len;
+        if (record_len > rx_stream_len - offset) break;
+        if (ingestAr9271RxFrame(rx_stream[offset + 4 .. offset + 4 + packet_len])) accepted += 1;
+        offset += record_len;
+    }
+    if (offset != 0) {
+        const remaining = rx_stream_len - offset;
+        if (remaining != 0) std.mem.copyForwards(u8, rx_stream[0..remaining], rx_stream[offset..rx_stream_len]);
+        rx_stream_len = remaining;
+    }
+    return accepted;
+}
+
+/// Consume one HTC WLAN RX packet, including the HTC frame header and the
+/// 40-byte ath_htc_rx_status prefix used by ath9k_htc.
+pub fn ingestAr9271RxFrame(packet: []const u8) bool {
+    if (packet.len < 48) return false;
+    const htc_len = readBe16(packet, 2);
+    if (@as(usize, htc_len) != packet.len - 8) return false;
+    const rx_status = packet[8..48];
+    if (rx_status[10] != 0 or rx_status[11] != 0) return false;
+    const mpdu_len: usize = readBe16(rx_status, 8);
+    if (mpdu_len == 0 or mpdu_len > packet.len - 48) return false;
+    // ath9k reports RSSI relative to its nominal -95 dBm noise floor.
+    const rssi = @as(i8, @bitCast(rx_status[12]));
+    const rssi_dbm: i8 = @intCast(@max(-127, @min(0, @as(i16, -95) + rssi)));
+    return switch (ingestManagementFrame(packet[48 .. 48 + mpdu_len], rssi_dbm)) {
+        .added, .updated => true,
+        .ignored, .malformed => false,
+    };
 }
 
 /// Parse an 802.11 management frame (starting at Frame Control, without
@@ -206,6 +265,10 @@ pub fn ingestManagementFrame(frame: []const u8, rssi_dbm: i8) FrameResult {
 
 fn le16(bytes: []const u8, offset: usize) u16 {
     return @as(u16, bytes[offset]) | (@as(u16, bytes[offset + 1]) << 8);
+}
+
+fn readBe16(bytes: []const u8, offset: usize) u16 {
+    return (@as(u16, bytes[offset]) << 8) | bytes[offset + 1];
 }
 
 fn rsnHasSae(ie: []const u8) bool {
