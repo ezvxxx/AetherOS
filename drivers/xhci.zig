@@ -20,6 +20,13 @@ const ar9271_agc_control = 0x9860;
 const ar9271_agc_nf = 0x0000_0002;
 const ar9271_agc_enable_nf = 0x0000_8000;
 const ar9271_agc_no_update_nf = 0x0002_0000;
+const ar9271_agc_cal = 0x0000_0001;
+const ar9271_agc_filter_cal = 0x0001_0000;
+const ar9271_cl_cal_enable = 0x0000_0002;
+const ar9271_parallel_cal_enable = 0x0000_0001;
+const ar9271_turbo_dyn2040 = 0x0000_0004;
+const ar9271_adc_off_pwdadc = 0x0000_8000;
+const ar9271_pd_cal_enable = 0x0040_0000;
 
 var ready = false;
 var storage_ready = false;
@@ -931,6 +938,10 @@ fn initializeAr9271Radio() bool {
         diagnostic = "AR9271 rejected 11ng PHY mode";
         return false;
     }
+    if (!calibrateAr9271CarrierLeakage()) {
+        diagnostic = "AR9271 carrier-leakage/offset calibration failed";
+        return false;
+    }
     if (!wmiAthInit()) {
         diagnostic = "AR9271 ATH_INIT failed";
         return false;
@@ -1024,6 +1035,54 @@ fn applyAr9271ReceiveCalibration(eeprom: wifi.Ar9271EepromInfo) bool {
     if (!wmiSetField(0x9920, 0x0000_001f, 0, board.iq_cal_q)) return false;
     if (!wmiSetField(0x9920, 0x0000_07e0, 5, board.iq_cal_i)) return false;
     return true;
+}
+
+/// Run ath9k's AR9285-family CLC sequence used by AR9271 for 2.4 GHz HT20.
+/// The short AGC offset calibration is polled through WMI with a bounded
+/// timeout. Cleanup restores the PHY controls on both success and failure.
+fn calibrateAr9271CarrierLeakage() bool {
+    const cl_cal_ctl: u32 = 0xa358;
+    const phy_turbo: u32 = 0x9804;
+    const phy_tpcrg1: u32 = 0xa258;
+    const phy_adc_ctl: u32 = 0x982c;
+
+    if (!wmiModifyRegister(cl_cal_ctl, ar9271_cl_cal_enable | ar9271_parallel_cal_enable, 0)) return false;
+    if (!wmiModifyRegister(phy_turbo, ar9271_turbo_dyn2040, 0) or
+        !wmiModifyRegister(ar9271_agc_control, 0, ar9271_agc_filter_cal) or
+        !wmiModifyRegister(phy_tpcrg1, 0, ar9271_pd_cal_enable) or
+        !wmiModifyRegister(ar9271_agc_control, ar9271_agc_cal, 0))
+    {
+        _ = wmiModifyRegister(phy_turbo, 0, ar9271_turbo_dyn2040);
+        _ = wmiModifyRegister(cl_cal_ctl, 0, ar9271_parallel_cal_enable | ar9271_cl_cal_enable);
+        return false;
+    }
+    if (!waitAr9271Register(ar9271_agc_control, ar9271_agc_cal, 0)) {
+        _ = wmiModifyRegister(phy_turbo, 0, ar9271_turbo_dyn2040);
+        _ = wmiModifyRegister(cl_cal_ctl, 0, ar9271_parallel_cal_enable | ar9271_cl_cal_enable);
+        return false;
+    }
+    if (!wmiModifyRegister(phy_turbo, 0, ar9271_turbo_dyn2040) or
+        !wmiModifyRegister(cl_cal_ctl, 0, ar9271_parallel_cal_enable | ar9271_cl_cal_enable)) return false;
+
+    if (!wmiModifyRegister(phy_adc_ctl, 0, ar9271_adc_off_pwdadc) or
+        !wmiModifyRegister(ar9271_agc_control, ar9271_agc_filter_cal, 0) or
+        !wmiModifyRegister(phy_tpcrg1, ar9271_pd_cal_enable, 0) or
+        !wmiModifyRegister(ar9271_agc_control, ar9271_agc_cal, 0))
+    {
+        _ = wmiModifyRegister(phy_adc_ctl, ar9271_adc_off_pwdadc, 0);
+        _ = wmiModifyRegister(cl_cal_ctl, 0, ar9271_cl_cal_enable);
+        _ = wmiModifyRegister(ar9271_agc_control, 0, ar9271_agc_filter_cal);
+        return false;
+    }
+    if (!waitAr9271Register(ar9271_agc_control, ar9271_agc_cal, 0)) {
+        _ = wmiModifyRegister(phy_adc_ctl, ar9271_adc_off_pwdadc, 0);
+        _ = wmiModifyRegister(cl_cal_ctl, 0, ar9271_cl_cal_enable);
+        _ = wmiModifyRegister(ar9271_agc_control, 0, ar9271_agc_filter_cal);
+        return false;
+    }
+    return wmiModifyRegister(phy_adc_ctl, ar9271_adc_off_pwdadc, 0) and
+        wmiModifyRegister(cl_cal_ctl, 0, ar9271_cl_cal_enable) and
+        wmiModifyRegister(ar9271_agc_control, 0, ar9271_agc_filter_cal);
 }
 
 fn wmiSetField(address: u32, mask: u32, shift: u5, value: u8) bool {
