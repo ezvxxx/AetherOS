@@ -361,7 +361,10 @@ pub fn ingestAr9271RxFrame(packet: []const u8, data_endpoint_ids: [4]u8) bool {
     const rx_status = packet[8..48];
     if (rx_status[10] != 0 or rx_status[11] != 0) return false;
     const mpdu_len: usize = readBe16(rx_status, 8);
-    if (mpdu_len == 0 or mpdu_len > packet.len - 48) return false;
+    // ath9k_htc requires rs_datalen to equal the bytes following its fixed
+    // 40-byte RX status header. Reject a short descriptor length instead of
+    // silently accepting an MPDU with trailing transfer data as part of it.
+    if (mpdu_len == 0 or mpdu_len != packet.len - 48) return false;
     // ath9k reports RSSI relative to its nominal -95 dBm noise floor.
     const rssi = @as(i8, @bitCast(rx_status[12]));
     const rssi_dbm: i8 = @intCast(@max(-127, @min(0, @as(i16, -95) + rssi)));
