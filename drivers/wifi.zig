@@ -11,7 +11,7 @@ pub const Adapter = struct {
 };
 
 pub const ScanResult = enum { no_adapter, driver_unavailable, started, failed };
-pub const ScanStatus = struct { scanning: bool, complete: bool, channel: u8, access_point_count: usize };
+pub const ScanStatus = struct { scanning: bool, complete: bool, failed: bool, channel: u8, access_point_count: usize };
 
 /// Information extracted from a received 802.11 beacon or probe response.
 /// `ssid_len` is authoritative; SSIDs are byte strings and need not be UTF-8.
@@ -76,6 +76,7 @@ var ar9271_eeprom_word_count: usize = 0;
 var ar9271_eeprom_info: ?Ar9271EepromInfo = null;
 var scan_active = false;
 var scan_complete = false;
+var scan_failed = false;
 var current_scan_channel: u8 = 0;
 
 /// Refresh the wireless PCI inventory after `pci.init()`.
@@ -90,6 +91,7 @@ pub fn init() void {
     ar9271_radio_initialized = false;
     scan_active = false;
     scan_complete = false;
+    scan_failed = false;
     current_scan_channel = 0;
     ar9271_eeprom_word_count = 0;
     ar9271_eeprom_info = null;
@@ -140,6 +142,7 @@ pub fn resetAr9271State() void {
     ar9271_radio_initialized = false;
     scan_active = false;
     scan_complete = false;
+    scan_failed = false;
     current_scan_channel = 0;
     ar9271_eeprom_word_count = 0;
     ar9271_eeprom_info = null;
@@ -176,6 +179,7 @@ pub fn beginAr9271Scan() bool {
     clearAccessPoints();
     scan_active = true;
     scan_complete = false;
+    scan_failed = false;
     current_scan_channel = 1;
     return true;
 }
@@ -184,13 +188,14 @@ pub fn setAr9271ScanChannel(channel: u8) void {
     current_scan_channel = channel;
 }
 
-pub fn finishAr9271Scan() void {
+pub fn finishAr9271Scan(success: bool) void {
     scan_active = false;
-    scan_complete = true;
+    scan_complete = success;
+    scan_failed = !success;
 }
 
 pub fn scanStatus() ScanStatus {
-    return .{ .scanning = scan_active, .complete = scan_complete, .channel = current_scan_channel, .access_point_count = access_point_count };
+    return .{ .scanning = scan_active, .complete = scan_complete, .failed = scan_failed, .channel = current_scan_channel, .access_point_count = access_point_count };
 }
 
 /// Validate and retain the 4-Kbit AR9271 EEPROM image after endian

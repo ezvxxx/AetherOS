@@ -3144,6 +3144,8 @@ fn drawQuickSettings() void {
         }
         const scan_text = if (scan.scanning)
             std.fmt.bufPrint(&scan_line, "Scanning channel {d}/13", .{scan.channel}) catch "Scanning Wi-Fi"
+        else if (scan.failed)
+            "Scan failed; check adapter"
         else if (scan.complete and scan.access_point_count == 0)
             "No networks found"
         else if (scan.complete)

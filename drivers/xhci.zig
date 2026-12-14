@@ -1039,13 +1039,15 @@ pub fn startAr9271Scan() bool {
     if (!ar9271_radio_initialized or ar9271_scan_active or !wifi.beginAr9271Scan()) return false;
     if (!switchAr9271ReceiveChannel(1)) {
         ar9271_scan_active = false;
-        wifi.finishAr9271Scan();
+        wifi.finishAr9271Scan(false);
         diagnostic = "AR9271 could not tune channel 1";
         return false;
     }
     ar9271_scan_active = true;
     ar9271_scan_channel = 1;
-    ar9271_scan_deadline = kernel_state.uptime() + 15; // 150 ms dwell per channel.
+    // A 300 ms passive dwell spans multiple common 100-TU beacon intervals,
+    // making discovery less sensitive to when the scan begins.
+    ar9271_scan_deadline = kernel_state.uptime() + 30;
     wifi.setAr9271ScanChannel(1);
     return true;
 }
@@ -1057,18 +1059,19 @@ pub fn pollAr9271Scan() bool {
         const next_channel = ar9271_scan_channel + 1;
         if (!switchAr9271ReceiveChannel(next_channel)) {
             ar9271_scan_active = false;
-            wifi.finishAr9271Scan();
+            wifi.finishAr9271Scan(false);
             diagnostic = "AR9271 channel sweep stopped after a tune failure";
             return true;
         }
         ar9271_scan_channel = next_channel;
         wifi.setAr9271ScanChannel(next_channel);
-        ar9271_scan_deadline = kernel_state.uptime() + 15;
+        ar9271_scan_deadline = kernel_state.uptime() + 30;
         return true;
     }
     ar9271_scan_active = false;
-    wifi.finishAr9271Scan();
-    if (!switchAr9271ReceiveChannel(1)) diagnostic = "AR9271 scan finished; return-to-channel-1 tune failed";
+    const returned_to_home_channel = switchAr9271ReceiveChannel(1);
+    wifi.finishAr9271Scan(returned_to_home_channel);
+    if (!returned_to_home_channel) diagnostic = "AR9271 scan finished; return-to-channel-1 tune failed";
     return true;
 }
 
