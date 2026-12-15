@@ -122,7 +122,7 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
     panic_handler.trace(usb.description());
     panic_handler.trace("storage: mount start");
     state.fs_mounted = storage.mount();
-    panic_handler.trace(if (!state.fs_mounted) "storage: no disk mounted" else if (storage.mountedKind() == .apfs) "storage: APFS volume mounted" else if (storage.mountedKind() == .ext2) "storage: ext2 mounted" else "storage: FAT32 mounted");
+    panic_handler.trace(if (!state.fs_mounted) "storage: no disk mounted" else if (storage.mountedKind() == .apfs) "storage: APFS volume mounted" else if (storage.mountedKind() == .ext2) "storage: ext2 mounted" else if (storage.mountedKind() == .fat16) "storage: FAT16 volume mounted (read-only)" else "storage: FAT32 mounted");
     state.fs_current_directory = storage.rootCluster();
     state.fs_current_path = @splat(0);
     state.fs_current_path[0] = '/';
@@ -138,7 +138,7 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
     desktop.init();
     panic_handler.trace("ui: desktop init done");
     if (system_font.loadFirstInstalled(state.fs_entries[0..state.fs_entry_count])) {
-        panic_handler.trace("font: installed TTF/OTF selected from FAT32 root");
+        panic_handler.trace("font: installed TTF/OTF selected from storage root");
     }
     _ = audio.init();
     if (state.usb_controller_count != 0) notifications.show(usb.description());

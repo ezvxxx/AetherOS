@@ -27,7 +27,7 @@ AetherOS is an experimental x86-64 operating system with its own UEFI loader, a 
 
 - UEFI boot and a 64-bit Zig kernel
 - Desktop with Files, Terminal, Text Editor, Settings, and other apps
-- ext2, FAT32, and experimental native APFS support
+- ext2, FAT32, read-only FAT16, and experimental native APFS support
 - xHCI USB mass-storage hot-plug
 - USB controller and storage details, plus a flush-before-eject action
 - Drag files from Explorer into Text Editor, Image Viewer, Media Player, or Zip Tool
