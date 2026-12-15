@@ -866,6 +866,16 @@ fn applyAr9271BaseInitTables() bool {
 /// after the kernel timer interrupt is active.
 fn resetAndStartAr9271Clock() bool {
     if (!wmiWriteRegister(0x704c, 0x3)) return false; // force wake + wake-on-interrupt
+    // ath9k performs this AR9271-only radio reset before the first chip reset.
+    // The MAC/BB reset below does not assert the external RF reset line.
+    if (!wmiWriteRegister(0x50044, 0x20)) {
+        diagnostic = "AR9271 RF reset assertion failed";
+        return false;
+    }
+    if (!waitAr9271Ticks(1)) {
+        diagnostic = "AR9271 RF reset settle timed out";
+        return false;
+    }
     if (!wmiWriteRegister(0x4000, 0x1)) return false; // AR_RC_AHB
     if (!wmiWriteRegister(0x7040, 0)) return false; // assert RTC reset
     if (!waitAr9271Ticks(1)) return false;
@@ -888,6 +898,16 @@ fn resetAndStartAr9271Clock() bool {
     if (!wmiWriteRegister(0x50040, 0x304)) return false;
     if (!waitAr9271Ticks(1)) return false;
     if (!wmiWriteRegister(0x7048, 0x2)) return false; // force derived RTC clock
+    // Release the RF reset and gate the MAC exactly as the AR9271 first-reset
+    // path does before programming its common/mode initialization tables.
+    if (!wmiWriteRegister(0x50044, 0x4000)) {
+        diagnostic = "AR9271 MAC gate release failed";
+        return false;
+    }
+    if (!waitAr9271Ticks(1)) {
+        diagnostic = "AR9271 MAC gate settle timed out";
+        return false;
+    }
     return true;
 }
 
