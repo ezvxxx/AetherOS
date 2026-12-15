@@ -1045,6 +1045,13 @@ fn applyAr9271ReceiveCalibration(eeprom: wifi.Ar9271EepromInfo) bool {
     if (!wmiSetField(0x9850, 0x0000_00ff, 0, board.adc_desired_size)) return false;
     if (!wmiSetField(0x9850, 0x0000_ff00, 8, board.pga_desired_size)) return false;
 
+    // Complete the 4-kbit modal receive setup. The post-TX RX-on delay keeps
+    // the PHY's receive timing aligned with this board's RF front end, and
+    // both CCA thresholds must match the EEPROM's -62 dBm detection target.
+    if (!wmiSetField(0x9828, 0x00ff_0000, 16, board.tx_end_to_rx_on)) return false; // AR_PHY_RF_CTL3
+    if (!wmiSetField(0x9864, 0x000f_f000, 12, board.cca_threshold62)) return false; // AR_PHY_CCA
+    if (!wmiSetField(0x99b8, 0x0000_00ff, 0, board.cca_threshold62)) return false; // AR_PHY_EXT_CCA0
+
     // Modal RX gain trims are mirrored to the second PHY block as in ath9k's
     // 4-kbit EEPROM path. AR9271 itself is 1x1; the mirror is harmless and
     // keeps the shared register setup consistent with its silicon layout.
