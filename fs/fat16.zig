@@ -1,6 +1,4 @@
-//! Native read-only FAT16 volume support for IDE and USB block devices.
-//! FAT16 is mounted alongside FAT32; writes are intentionally routed only to
-//! filesystems with a writable driver.
+//! Native FAT16 directory, long-name, and read/write support over ATA sectors.
 const ata = @import("../drivers/ata.zig");
 const std = @import("std");
 pub const Entry = @import("ext2.zig").Entry;
@@ -209,7 +207,7 @@ pub fn readFileAt(directory: u32, name: []const u8, output: []u8) ?usize {
 }
 pub fn readFile(name: []const u8, output: []u8) ?usize { return readFileAt(root_handle, name, output); }
 const Slot = struct { lba: u32, offset: usize };
-const Found = struct { entry: Entry, lba: u32, offset: usize, short: [11]u8 };
+const Found = struct { entry: Entry, lba: u32, offset: usize, short: [11]u8, long_slots: [20]Slot = undefined, long_count: usize = 0 };
 
 fn findRecord(directory: u32, name: []const u8) ?Found {
     if (!volume.mounted) return null;
@@ -217,6 +215,8 @@ fn findRecord(directory: u32, name: []const u8) ?Found {
     var visited: u32 = 0;
     var units: [260]u16 = @splat(0xffff);
     var lfn_sum: u8 = 0;
+    var pending: [20]Slot = undefined;
+    var pending_count: usize = 0;
     while (visited <= volume.cluster_count) : (visited += 1) {
         const root = directory == root_handle;
         const base = if (root) volume.root_start else clusterLba(cluster) orelse return null;
@@ -229,12 +229,21 @@ fn findRecord(directory: u32, name: []const u8) ?Found {
             while (off < 512) : (off += 32) {
                 if (sec[off] == 0) return null;
                 const attr = sec[off + 11];
-                if (attr == 0x0f) { captureLfn(&sec, off, &units, &lfn_sum); continue; }
-                if (sec[off] == 0xe5 or (attr & 0x08) != 0) { units = @splat(0xffff); continue; }
+                if (attr == 0x0f) {
+                    captureLfn(&sec, off, &units, &lfn_sum);
+                    if (pending_count < pending.len) { pending[pending_count] = .{ .lba = lba, .offset = off }; pending_count += 1; }
+                    continue;
+                }
+                if (sec[off] == 0xe5 or (attr & 0x08) != 0) { units = @splat(0xffff); pending_count = 0; continue; }
                 var entry = Entry{ .size = u32le(&sec, off + 28), .first_cluster = u16le(&sec, off + 26), .attributes = attr };
                 if (!decodeLfn(&units, lfn_sum, sec[off ..][0..11], &entry)) shortName(sec[off ..][0..11], &entry);
                 units = @splat(0xffff);
-                if (nameMatch(&entry, name)) return .{ .entry = entry, .lba = lba, .offset = off, .short = sec[off ..][0..11].* };
+                if (nameMatch(&entry, name)) {
+                    var result = Found{ .entry = entry, .lba = lba, .offset = off, .short = sec[off ..][0..11].*, .long_count = pending_count };
+                    @memcpy(result.long_slots[0..pending_count], pending[0..pending_count]);
+                    return result;
+                }
+                pending_count = 0;
             }
         }
         if (root) return null;
@@ -336,10 +345,10 @@ fn findFreeCluster() ?u32 {
 fn allocateCluster(previous: u32) ?u32 {
     const c = findFreeCluster() orelse return null;
     if (!setFatEntry(c, 0xffff)) return null;
-    if (previous >= 2 and !setFatEntry(previous, @intCast(c))) { _ = setFatEntry(c, 0); return null; }
     const first = clusterLba(c) orelse { _ = setFatEntry(c, 0); return null; };
     var zero: [512]u8 = @splat(0);
     for (0..volume.sectors_per_cluster) |si| if (!ata.writeSector(volume.device, first + @as(u32, @intCast(si)), &zero)) { _ = setFatEntry(c, 0); return null; };
+    if (previous >= 2 and !setFatEntry(previous, @intCast(c))) { _ = setFatEntry(c, 0); return null; }
     return c;
 }
 fn freeChain(first: u32) void {
@@ -372,18 +381,68 @@ fn writeDataChain(data: []const u8) ?u32 {
     }
     return first;
 }
-fn writeEntry(slot: Slot, short: *const [11]u8, name: []const u8, first: u32, size: usize) bool {
+fn writeEntry(slot: Slot, short: *const [11]u8, first: u32, size: usize, attributes: u8) bool {
     var sec: [512]u8 = undefined;
     if (!ata.readSector(volume.device, slot.lba, &sec)) return false;
     const o = slot.offset;
     @memcpy(sec[o .. o + 11], short);
-    sec[o + 11] = 0x20;
+    sec[o + 11] = attributes;
     sec[o + 12] = 0;
     put16(&sec, o + 20, 0);
     put16(&sec, o + 26, @truncate(first));
     put32(&sec, o + 28, @intCast(size));
-    _ = name;
     return ata.writeSector(volume.device, slot.lba, &sec);
+}
+
+fn aliasExists(directory: u32, alias: *const [11]u8) bool {
+    var cluster = directory;
+    var visited: u32 = 0;
+    while (visited <= volume.cluster_count) : (visited += 1) {
+        const root = directory == root_handle;
+        const base = if (root) volume.root_start else clusterLba(cluster) orelse return true;
+        const sectors: u32 = if (root) volume.root_sectors else volume.sectors_per_cluster;
+        for (0..sectors) |si| {
+            var sec: [512]u8 = undefined;
+            if (!ata.readSector(volume.device, base + @as(u32, @intCast(si)), &sec)) return true;
+            var off: usize = 0;
+            while (off < 512) : (off += 32) {
+                if (sec[off] == 0) break;
+                if (sec[off] != 0xe5 and sec[off + 11] != 0x0f and std.mem.eql(u8, sec[off .. off + 11], alias)) return true;
+            }
+        }
+        if (root) return false;
+        cluster = nextCluster(cluster) orelse return false;
+    }
+    return true;
+}
+
+fn uniqueAlias(directory: u32, name: []const u8, alias: *[11]u8) bool {
+    if (!makeAlias(name, alias)) return false;
+    var suffix: u8 = 1;
+    while (aliasExists(directory, alias)) {
+        if (suffix >= 9) return false;
+        suffix += 1;
+        var tilde: usize = 0;
+        while (tilde < 8 and alias[tilde] != '~') : (tilde += 1) {}
+        if (tilde >= 7) return false;
+        alias[tilde + 1] = '0' + suffix;
+    }
+    return true;
+}
+
+fn createNamedEntry(directory: u32, name: []const u8, first: u32, size: usize, attributes: u8) bool {
+    if (!validFilename(name) or findRecord(directory, name) != null) return false;
+    var alias: [11]u8 = undefined;
+    if (!uniqueAlias(directory, name, &alias)) return false;
+    const lfn_count = (name.len + 12) / 13;
+    var slots: [21]Slot = undefined;
+    if (!findFreeSlots(directory, lfn_count + 1, &slots)) return false;
+    const sum = shortChecksum(&alias);
+    var i: usize = 0;
+    while (i < lfn_count) : (i += 1) {
+        if (!writeLfn(slots[i], name, @intCast(lfn_count - i), @intCast(lfn_count), sum)) return false;
+    }
+    return writeEntry(slots[lfn_count], &alias, first, size, attributes);
 }
 
 pub fn writeFileAt(directory: u32, name: []const u8, data: []const u8) bool {
@@ -400,62 +459,56 @@ pub fn writeFileAt(directory: u32, name: []const u8, data: []const u8) bool {
         if (old.entry.first_cluster >= 2) freeChain(old.entry.first_cluster);
         return true;
     }
-    var alias: [11]u8 = undefined;
-    if (!makeAlias(name, &alias)) { if (first >= 2) freeChain(first); return false; }
-    // Pick an unused generated short alias for this long filename.
-    var suffix: u8 = 1;
-    while (true) : (suffix += 1) {
-        var collision = false;
-        var cluster = directory;
-        var visited: u32 = 0;
-        while (visited <= volume.cluster_count and !collision) : (visited += 1) {
-            const root = directory == root_handle;
-            const base = if (root) volume.root_start else clusterLba(cluster) orelse break;
-            const sectors: u32 = if (root) volume.root_sectors else volume.sectors_per_cluster;
-            for (0..sectors) |si| {
-                var sec: [512]u8 = undefined;
-                if (!ata.readSector(volume.device, base + @as(u32, @intCast(si)), &sec)) { if (first >= 2) freeChain(first); return false; }
-                var off: usize = 0;
-                while (off < 512) : (off += 32) {
-                    if (sec[off] == 0) break;
-                    if (sec[off] != 0xe5 and sec[off + 11] != 0x0f and std.mem.eql(u8, sec[off .. off + 11], &alias)) { collision = true; break; }
-                }
-                if (collision) break;
-            }
-            if (root or collision) break;
-            cluster = nextCluster(cluster) orelse break;
-        }
-        if (!collision) break;
-        if (suffix == 9) { if (first >= 2) freeChain(first); return false; }
-        var tilde: usize = 0;
-        while (tilde < 8 and alias[tilde] != '~') : (tilde += 1) {}
-        if (tilde >= 7) { if (first >= 2) freeChain(first); return false; }
-        alias[tilde + 1] = '0' + suffix + 1;
-    }
-    const lfn_count = (name.len + 12) / 13;
-    var slots: [21]Slot = undefined;
-    if (!findFreeSlots(directory, lfn_count + 1, &slots)) { if (first >= 2) freeChain(first); return false; }
-    const sum = shortChecksum(&alias);
-    var i: usize = 0;
-    while (i < lfn_count) : (i += 1) {
-        if (!writeLfn(slots[i], name, @intCast(lfn_count - i), @intCast(lfn_count), sum)) { if (first >= 2) freeChain(first); return false; }
-    }
-    if (!writeEntry(slots[lfn_count], &alias, name, first, data.len)) { if (first >= 2) freeChain(first); return false; }
-    return true;
+    if (createNamedEntry(directory, name, first, data.len, 0x20)) return true;
+    if (first >= 2) freeChain(first);
+    return false;
 }
 
+fn markDeleted(slot: Slot) bool {
+    var sec: [512]u8 = undefined;
+    if (!ata.readSector(volume.device, slot.lba, &sec)) return false;
+    sec[slot.offset] = 0xe5;
+    return ata.writeSector(volume.device, slot.lba, &sec);
+}
+fn removeRecord(found: Found, free_data: bool) bool {
+    for (found.long_slots[0..found.long_count]) |slot| if (!markDeleted(slot)) return false;
+    if (!markDeleted(.{ .lba = found.lba, .offset = found.offset })) return false;
+    if (free_data and found.entry.first_cluster >= 2) freeChain(found.entry.first_cluster);
+    return true;
+}
 pub fn deleteFileAt(directory: u32, name: []const u8) bool {
     const found = findRecord(directory, name) orelse return false;
     if ((found.entry.attributes & 0x10) != 0 or !volume.mounted) return false;
-    var sec: [512]u8 = undefined;
-    if (!ata.readSector(volume.device, found.lba, &sec)) return false;
-    sec[found.offset] = 0xe5;
-    if (!ata.writeSector(volume.device, found.lba, &sec)) return false;
+    return removeRecord(found, true);
+}
+pub fn deleteEntryAt(directory: u32, name: []const u8) bool { return deleteRecursive(directory, name, 0); }
+fn deleteRecursive(directory: u32, name: []const u8, depth: usize) bool {
+    if (!volume.mounted or depth >= 32 or equal(name, ".") or equal(name, "..")) return false;
+    const found = findRecord(directory, name) orelse return false;
+    if ((found.entry.attributes & 0x10) != 0) {
+        const child = found.entry.first_cluster;
+        if (child < 2 or child == directory or child >= volume.cluster_count + 2) return false;
+        var removed: u32 = 0;
+        while (true) : (removed += 1) {
+            var first: [1]Entry = undefined;
+            if (listDirectory(child, &first) == 0) break;
+            if (removed >= volume.cluster_count or !deleteRecursive(child, first[0].name[0..first[0].name_len], depth + 1)) return false;
+        }
+    }
+    if (!removeRecord(found, false)) return false;
     if (found.entry.first_cluster >= 2) freeChain(found.entry.first_cluster);
     return true;
 }
-pub fn deleteEntryAt(directory: u32, name: []const u8) bool { return deleteFileAt(directory, name); }
-pub fn renameAt(_: u32, _: []const u8, _: []const u8) bool { return false; }
+pub fn renameAt(directory: u32, old_name: []const u8, new_name: []const u8) bool {
+    if (!volume.mounted or !validFilename(new_name) or equal(old_name, ".") or equal(old_name, "..")) return false;
+    const old = findRecord(directory, old_name) orelse return false;
+    if (equal(old_name, new_name)) return true;
+    if (findRecord(directory, new_name) != null) return false;
+    if (!createNamedEntry(directory, new_name, old.entry.first_cluster, @intCast(old.entry.size), old.entry.attributes)) return false;
+    // The new record is durable before removing the old directory entry. Keep
+    // its cluster chain intact because the renamed record now owns it.
+    return removeRecord(old, false);
+}
 pub fn changeDirectory(dir: u32, name: []const u8) ?u32 {
     if (equal(name, "..")) {
         if (dir == root_handle) return root_handle;
@@ -477,4 +530,21 @@ pub fn changeDirectory(dir: u32, name: []const u8) ?u32 {
     for (entries[0..count]) |e| if ((e.attributes & 0x10) != 0 and nameMatch(&e, name)) return e.first_cluster;
     return null;
 }
-pub fn makeDirectory(_: u32, _: []const u8) bool { return false; }
+pub fn makeDirectory(parent: u32, name: []const u8) bool {
+    if (!volume.mounted or !validFilename(name) or findRecord(parent, name) != null) return false;
+    const cluster = allocateCluster(0) orelse return false;
+    const first = clusterLba(cluster) orelse { freeChain(cluster); return false; };
+    var sec: [512]u8 = @splat(0);
+    @memset(sec[0..11], ' ');
+    sec[0] = '.';
+    sec[11] = 0x10;
+    put16(&sec, 26, @truncate(cluster));
+    @memset(sec[32..43], ' ');
+    sec[32] = '.';
+    sec[33] = '.';
+    sec[43] = 0x10;
+    put16(&sec, 58, if (parent == root_handle) 0 else @truncate(parent));
+    if (!ata.writeSector(volume.device, first, &sec)) { freeChain(cluster); return false; }
+    if (!createNamedEntry(parent, name, cluster, 0, 0x10)) { freeChain(cluster); return false; }
+    return true;
+}
