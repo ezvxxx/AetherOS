@@ -122,7 +122,7 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
     panic_handler.trace(usb.description());
     panic_handler.trace("storage: mount start");
     state.fs_mounted = storage.mount();
-    panic_handler.trace(if (!state.fs_mounted) "storage: no disk mounted" else if (storage.mountedKind() == .apfs) "storage: APFS volume mounted" else if (storage.mountedKind() == .ext2) "storage: ext2 mounted" else if (storage.mountedKind() == .fat12) "storage: FAT12 volume mounted" else if (storage.mountedKind() == .fat16) "storage: FAT16 volume mounted" else "storage: FAT32 mounted");
+    panic_handler.trace(if (!state.fs_mounted) "storage: no disk mounted" else if (storage.mountedKind() == .apfs) "storage: APFS volume mounted" else if (storage.mountedKind() == .ext2) "storage: ext2 mounted" else if (storage.mountedKind() == .exfat) "storage: exFAT volume mounted" else if (storage.mountedKind() == .fat12) "storage: FAT12 volume mounted" else if (storage.mountedKind() == .fat16) "storage: FAT16 volume mounted" else "storage: FAT32 mounted");
     state.fs_current_directory = storage.rootCluster();
     state.fs_current_path = @splat(0);
     state.fs_current_path[0] = '/';
