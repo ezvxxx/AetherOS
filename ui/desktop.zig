@@ -1651,8 +1651,10 @@ pub fn handleMousePress(x: u64, y: u64) void {
     if (quick_settings_open) {
         const bounds = quickSettingsBounds();
         if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
-            const scan_y = bounds.y + 108;
-            if (x >= bounds.x + bounds.w -| 126 and x < bounds.x + bounds.w -| 16 and y >= scan_y and y < scan_y + 30) {
+            const wifi_w = (bounds.w -| 38) * 3 / 5;
+            const scan_x = bounds.x + 14 + wifi_w -| 124;
+            const scan_y = bounds.y + 48;
+            if (x >= scan_x and x < scan_x + 110 and y >= scan_y and y < scan_y + 30) {
                 if (usb.startWifiScan()) {
                     notifications.show(wifi.scanResultText(.started));
                 } else {
@@ -1660,8 +1662,9 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 }
                 return;
             }
-            const slider_y = bounds.y + 194 +| wifiResultRows() * 18;
-            if (y >= slider_y -| 8 and y < slider_y + 18) {
+            const volume_x = bounds.x + 14 + wifi_w + 12 + 18;
+            const slider_y = bounds.y + 94;
+            if (x >= volume_x -| 8 and x < bounds.x + bounds.w -| 16 and y >= slider_y -| 8 and y < slider_y + 18) {
                 volume_slider_dragging = true;
                 setQuickVolume(x);
                 return;
@@ -1674,33 +1677,36 @@ pub fn handleMousePress(x: u64, y: u64) void {
         const bounds = startMenuBounds();
         if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
             const offset_y = y - bounds.y;
-            if (offset_y >= 520 and offset_y < 556) {
-                s.start_menu_open = false;
-                s.screen_locked = true;
-                return;
-            }
-            if (offset_y >= 556 and offset_y < 592) {
-                s.start_menu_open = false;
-                if (!acpi.sleep()) notifications.show("Sleep is unavailable on this firmware");
-                return;
-            }
-            if (offset_y >= 592 and offset_y < 628) {
-                if (!acpi.canShutdown()) return;
-                s.start_menu_open = false;
-                acpi.shutdown();
-                return;
-            }
-            if (offset_y >= 628 and offset_y < 664) {
+            if (offset_y >= 326 and offset_y < 374) {
+                const action = @min(@as(usize, 3), @as(usize, @intCast((x - bounds.x -| 12) / 180)));
+                if (action == 0) {
+                    s.start_menu_open = false;
+                    s.screen_locked = true;
+                    return;
+                }
+                if (action == 1) {
+                    s.start_menu_open = false;
+                    if (!acpi.sleep()) notifications.show("Sleep is unavailable on this firmware");
+                    return;
+                }
+                if (action == 2) {
+                    if (!acpi.canShutdown()) return;
+                    s.start_menu_open = false;
+                    acpi.shutdown();
+                    return;
+                }
                 s.start_menu_open = false;
                 acpi.reboot();
                 return;
             }
-            if (offset_y >= 76 and offset_y < 76 + menu_apps.len * 28) {
-                const row = (offset_y - 76) / 28;
+            if (offset_y >= 76 and offset_y < 316 and x >= bounds.x + 14) {
+                const row: usize = @intCast((offset_y - 76) / 60);
+                const col: usize = @intCast((x - bounds.x - 14) / 174);
+                const target_index = row * 4 + col;
                 var filtered_index: usize = 0;
                 for (menu_apps) |app| {
                     if (!appMatches(app)) continue;
-                    if (filtered_index == row) {
+                    if (filtered_index == target_index) {
                         launchApp(app);
                         start_search = @splat(0);
                         start_search_len = 0;
@@ -3231,24 +3237,31 @@ pub fn drawDock() void {
         const menu_outline = if (s.dark_theme) canvas.color(88, 88, 90) else canvas.color(205, 205, 205);
         canvas.fillRoundedRect(start_x, menu_y, bounds.w, bounds.h, 14, menu_outline);
         canvas.fillRoundedRect(start_x + 1, menu_y + 1, bounds.w -| 2, bounds.h -| 2, 13, panel);
-        font.drawText(start_x + 18, menu_y + 15, "AetherOS", 1, accent);
-        canvas.fillRoundedRect(start_x + 12, menu_y + 42, bounds.w -| 24, 26, 6, if (s.dark_theme) canvas.color(15, 20, 29) else canvas.color(255, 255, 255));
-        font.drawText(start_x + 20, menu_y + 51, if (start_search_len == 0) "Search apps" else start_search[0..start_search_len], 1, if (start_search_len == 0) muted else white);
-        var visible_row: usize = 0;
+        font.drawText(start_x + 18, menu_y + 16, "AetherOS", 1, accent);
+        canvas.fillRoundedRect(start_x + 118, menu_y + 10, bounds.w -| 130, 26, 6, if (s.dark_theme) canvas.color(15, 20, 29) else canvas.color(255, 255, 255));
+        font.drawText(start_x + 128, menu_y + 19, if (start_search_len == 0) "Search apps" else start_search[0..start_search_len], 1, if (start_search_len == 0) muted else white);
+        var filtered_index: usize = 0;
         for (menu_apps) |app| {
             if (!appMatches(app)) continue;
-            const row_y = menu_y + 78 + @as(u64, @intCast(visible_row)) * 28;
-            if (row_y + 26 >= menu_y + 516) break;
+            const col = filtered_index % 4;
+            const row = filtered_index / 4;
+            const tile_x = start_x + 14 + @as(u64, @intCast(col)) * 174;
+            const tile_y = menu_y + 76 + @as(u64, @intCast(row)) * 60;
             const label = appTitle(app);
-            drawAppIcon(start_x + 12, row_y + 2, 26, app, white);
-            font.drawText(start_x + 42, row_y + 10, label, 1, white);
-            visible_row += 1;
+            canvas.fillRoundedRect(tile_x, tile_y, 164, 52, 8, if (s.dark_theme) canvas.color(40, 45, 57) else canvas.color(237, 240, 246));
+            drawAppIcon(tile_x + 10, tile_y + 13, 26, app, white);
+            font.drawText(tile_x + 44, tile_y + 22, label, 1, white);
+            filtered_index += 1;
         }
-        if (visible_row == 0) font.drawText(start_x + 18, menu_y + 88, "No matching apps", 1, muted);
-        font.drawText(start_x + 42, menu_y + 532, "Lock screen", 1, white);
-        font.drawText(start_x + 42, menu_y + 568, "Sleep", 1, if (acpi.sleepSupported()) white else muted);
-        font.drawText(start_x + 42, menu_y + 604, "Shut down", 1, if (acpi.canShutdown()) white else muted);
-        font.drawText(start_x + 42, menu_y + 640, "Restart", 1, white);
+        if (filtered_index == 0) font.drawText(start_x + 18, menu_y + 92, "No matching apps", 1, muted);
+        const action_y = menu_y + 326;
+        const action_labels = [_][]const u8{ "Lock", "Sleep", "Shut down", "Restart" };
+        for (action_labels, 0..) |label, i| {
+            const action_x = start_x + 12 + @as(u64, @intCast(i)) * 180;
+            const enabled = i != 1 or acpi.sleepSupported();
+            canvas.fillRoundedRect(action_x, action_y, 168, 42, 8, if (s.dark_theme) canvas.color(40, 45, 57) else canvas.color(237, 240, 246));
+            font.drawTextCentered(action_x, action_y + 14, 168, 16, label, 1, if (enabled) white else muted);
+        }
     }
 }
 
@@ -3258,17 +3271,16 @@ const StartMenuBounds = struct { x: u64, y: u64, w: u64, h: u64 };
 
 fn startMenuBounds() StartMenuBounds {
     const dock = dockLayout();
-    const w: u64 = 252;
-    const h: u64 = 680;
-    const anchor_center = dock.x + 32;
-    const x = @max(@as(u64, 8), @min(anchor_center -| w / 2, s.fb.width -| w -| 8));
+    const w = @min(@as(u64, 760), s.fb.width -| 24);
+    const h: u64 = 384;
+    const x = (s.fb.width -| w) / 2;
     const y = dock.y -| h -| 10;
     return .{ .x = x, .y = y, .w = w, .h = h };
 }
 
 fn quickSettingsBounds() QuickSettingsBounds {
-    const w = @min(@as(u64, 300), s.fb.width -| 16);
-    const h: u64 = 260 + wifiResultRows() * 18;
+    const w = @min(@as(u64, 680), s.fb.width -| 16);
+    const h: u64 = 242 + wifiResultRows() * 18;
     const dock = dockLayout();
     return .{ .x = @max(@as(u64, 8), @min(dock.x + dock.w -| w, s.fb.width -| w -| 8)), .y = dock.y -| h -| 8, .w = w, .h = h };
 }
@@ -3279,8 +3291,9 @@ fn wifiResultRows() u64 {
 
 fn setQuickVolume(mouse_x: u64) void {
     const bounds = quickSettingsBounds();
-    const left = bounds.x + 22;
-    const width = bounds.w -| 44;
+    const wifi_w = (bounds.w -| 38) * 3 / 5;
+    const left = bounds.x + 14 + wifi_w + 30;
+    const width = bounds.w -| 14 -| wifi_w -| 56;
     if (width == 0) return;
     const clamped_x = @max(left, @min(mouse_x, left + width));
     const percent: u8 = @intCast((clamped_x - left) * 100 / width);
@@ -3300,14 +3313,20 @@ fn drawQuickSettings() void {
     font.drawText(bounds.x + 18, bounds.y + 17, "Quick settings", 1, text);
 
     const rows = wifiResultRows();
-    const wifi_card_height = 100 + rows * 18;
-    canvas.fillRoundedRect(bounds.x + 12, bounds.y + 42, bounds.w -| 24, wifi_card_height, 8, card);
-    font.drawText(bounds.x + 22, bounds.y + 54, "Wi-Fi", 1, text);
+    const wifi_w = (bounds.w -| 38) * 3 / 5;
+    const wifi_x = bounds.x + 12;
+    const wifi_y = bounds.y + 42;
+    const wifi_card_h = bounds.h -| 54;
+    const volume_x = wifi_x + wifi_w + 12;
+    const volume_w = bounds.w -| (volume_x - bounds.x) -| 12;
+    canvas.fillRoundedRect(wifi_x, wifi_y, wifi_w, wifi_card_h, 8, card);
+    canvas.fillRoundedRect(volume_x, wifi_y, volume_w, wifi_card_h, 8, card);
+    font.drawText(wifi_x + 10, bounds.y + 54, "Wi-Fi", 1, text);
     if (wifi.adapters().len != 0) {
         const device = wifi.adapters()[0];
         var details: [64]u8 = undefined;
         const description = std.fmt.bufPrint(&details, "{s}  {s} {X}:{X}", .{ wifi.vendorName(device.vendor_id), @tagName(device.transport), device.vendor_id, device.device_id }) catch "Adapter detected";
-        font.drawText(bounds.x + 22, bounds.y + 75, description, 1, muted);
+        font.drawText(wifi_x + 10, bounds.y + 75, description, 1, muted);
         const scan = wifi.scanStatus();
         var scan_line: [64]u8 = undefined;
         var name: [32]u8 = @splat(0);
@@ -3333,7 +3352,7 @@ fn drawQuickSettings() void {
             std.fmt.bufPrint(&scan_line, "{d} found: {s}", .{ scan.access_point_count, name[0..name_len] }) catch "Scan complete"
         else
             wifi.description();
-        font.drawText(bounds.x + 22, bounds.y + 92, scan_text, 1, muted);
+        font.drawText(wifi_x + 10, bounds.y + 92, scan_text, 1, muted);
         for (wifi.accessPoints()[0..@intCast(rows)], 0..) |point, index| {
             var ssid: [32]u8 = @splat(0);
             const row_name_len: usize = if (point.ssid_len == 0) 6 else point.ssid_len;
@@ -3346,30 +3365,29 @@ fn drawQuickSettings() void {
             }
             var row: [96]u8 = undefined;
             const row_text = std.fmt.bufPrint(&row, "{s}  {d} dBm  {s}", .{ ssid[0..row_name_len], point.rssi_dbm, @tagName(point.security) }) catch "Wi-Fi network";
-            font.drawText(bounds.x + 22, bounds.y + 139 + @as(u64, @intCast(index)) * 18, row_text, 1, muted);
+            font.drawText(wifi_x + 10, bounds.y + 139 + @as(u64, @intCast(index)) * 18, row_text, 1, muted);
         }
     } else {
-        font.drawText(bounds.x + 22, bounds.y + 75, "No adapter detected", 1, muted);
-        font.drawText(bounds.x + 22, bounds.y + 92, "Nearby network scan unavailable", 1, muted);
+        font.drawText(wifi_x + 10, bounds.y + 75, "No adapter detected", 1, muted);
+        font.drawText(wifi_x + 10, bounds.y + 92, "Nearby network scan unavailable", 1, muted);
     }
-    const scan_x = bounds.x + bounds.w -| 126;
-    const scan_y = bounds.y + 108;
+    const scan_x = wifi_x + wifi_w -| 124;
+    const scan_y = bounds.y + 48;
     canvas.fillRoundedRect(scan_x, scan_y, 110, 26, 6, active);
     font.drawTextCentered(scan_x, scan_y + 5, 110, 16, "Scan networks", 1, if (s.dark_theme) canvas.color(30, 30, 32) else canvas.color(250, 250, 250));
 
-    const controls_offset = rows * 18;
-    font.drawText(bounds.x + 22, bounds.y + 157 + controls_offset, "Volume", 1, text);
+    font.drawText(volume_x + 18, bounds.y + 56, "Volume", 1, text);
     var volume_label: [5]u8 = undefined;
     const volume_text = std.fmt.bufPrint(&volume_label, "{d}%", .{audio.volume()}) catch "--%";
-    font.drawText(bounds.x + bounds.w -| 46, bounds.y + 157 + controls_offset, volume_text, 1, muted);
-    const slider_x = bounds.x + 22;
-    const slider_w = bounds.w -| 44;
-    const slider_y = bounds.y + 194 + controls_offset;
+    font.drawText(volume_x + volume_w -| 42, bounds.y + 56, volume_text, 1, muted);
+    const slider_x = volume_x + 18;
+    const slider_w = volume_w -| 36;
+    const slider_y = bounds.y + 98;
     canvas.fillRoundedRect(slider_x, slider_y, slider_w, 5, 2, edge);
     const filled = slider_w * audio.volume() / 100;
     canvas.fillRoundedRect(slider_x, slider_y, filled, 5, 2, active);
     canvas.fillRoundedRect(slider_x +| filled -| 5, slider_y -| 4, 13, 13, 6, active);
 
     const ethernet = if (!s.ethernet_present) "Ethernet: not detected" else if (!s.ethernet_link_up) "Ethernet: disconnected" else if (s.network_configured) "Ethernet: connected" else "Ethernet: getting address";
-    font.drawText(bounds.x + 22, bounds.y + 222 + controls_offset, ethernet, 1, muted);
+    font.drawText(volume_x + 18, bounds.y + 138, ethernet, 1, muted);
 }
