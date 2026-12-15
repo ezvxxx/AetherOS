@@ -219,7 +219,12 @@ pub fn scanStatus() ScanStatus {
 /// normalization. The first header words follow the ath9k 4k EEPROM layout.
 pub fn acceptAr9271Eeprom(words: []const u16) bool {
     if (words.len < 16 or words.len > ar9271_eeprom_words.len) return false;
-    const byte_length = words[0];
+    // The EEPROM magic byte order and the EEPROM's declared field byte order
+    // are separate settings. ath9k normalizes both; do the same here so cards
+    // with EEPMISC_BIG_ENDIAN don't get rejected or programmed with a reversed
+    // RF switch-control word.
+    const big_endian_fields = (words[3] & 0x0100) != 0;
+    const byte_length = if (big_endian_fields) @byteSwap(words[0]) else words[0];
     if (byte_length < 32 or byte_length > words.len * 2 or (byte_length & 1) != 0) return false;
     const count_words: usize = byte_length / 2;
     if (count_words > words.len) return false;
@@ -228,7 +233,7 @@ pub fn acceptAr9271Eeprom(words: []const u16) bool {
     for (words[0..count_words]) |word| checksum ^= word;
     if (checksum != 0xffff) return false;
 
-    const version = words[2];
+    const version = if (big_endian_fields) @byteSwap(words[2]) else words[2];
     if ((version >> 12) != 0x0e or (version & 0x0fff) < 1) return false;
     const op_flags: u8 = @truncate(words[3]);
     if ((op_flags & 0x02) == 0) return false; // AR9271 2.4 GHz capability.
@@ -251,8 +256,8 @@ pub fn acceptAr9271Eeprom(words: []const u16) bool {
     const modal_word: usize = 26;
     if (count_words < modal_word + 18) return false;
     const board = Ar9271BoardInfo{
-        .antenna_control_chain0 = readEepromU32(words, modal_word),
-        .antenna_control_common = readEepromU32(words, modal_word + 2),
+        .antenna_control_chain0 = readEepromU32(words, modal_word, big_endian_fields),
+        .antenna_control_common = readEepromU32(words, modal_word + 2, big_endian_fields),
         .switch_settling = eepromByte(words, modal_word, 9),
         .tx_end_to_rx_on = eepromByte(words, modal_word, 16),
         .cca_threshold62 = eepromByte(words, modal_word, 18),
@@ -289,8 +294,9 @@ fn eepromByte(words: []const u16, start_word: usize, byte_offset: usize) u8 {
     return if ((byte_offset & 1) == 0) @truncate(word) else @truncate(word >> 8);
 }
 
-fn readEepromU32(words: []const u16, word_offset: usize) u32 {
-    return @as(u32, words[word_offset]) | (@as(u32, words[word_offset + 1]) << 16);
+fn readEepromU32(words: []const u16, word_offset: usize, big_endian_fields: bool) u32 {
+    const value = @as(u32, words[word_offset]) | (@as(u32, words[word_offset + 1]) << 16);
+    return if (big_endian_fields) @byteSwap(value) else value;
 }
 
 pub fn ar9271EepromInfo() ?Ar9271EepromInfo {
