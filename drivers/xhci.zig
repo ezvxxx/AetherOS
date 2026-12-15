@@ -1470,7 +1470,13 @@ pub fn pollAr9271Rx() usize {
         }
         accepted += wifi.ingestAr9271RxStream(
             radio_data_buffer[0 .. radio_data_buffer.len - residual],
-            .{ radio_data_be_ep, radio_data_bk_ep, radio_data_vi_ep, radio_data_vo_ep },
+            // ath9k registers its RX callback for every data-bearing HTC
+            // service, including management and beacon; scan frames must not
+            // be discarded just because firmware routed them there instead of
+            // one of the four QoS data queues. The control/WMI endpoint has a
+            // separate event handler and is intentionally excluded.
+            &.{ radio_beacon_ep, radio_cab_ep, radio_uapsd_ep, radio_management_ep,
+                radio_data_vo_ep, radio_data_vi_ep, radio_data_be_ep, radio_data_bk_ep },
         );
     }
     _ = submitAr9271Rx();
