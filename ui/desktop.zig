@@ -3193,6 +3193,19 @@ fn dockLayout() DockLayout {
     return .{ .x = (s.fb.width -| width) / 2, .y = s.fb.height -| 68, .w = width };
 }
 
+pub fn dockHoverState(x: u64, y: u64) u8 {
+    const dock = dockLayout();
+    if (x < dock.x or x >= dock.x + dock.w or y < dock.y or y >= dock.y + 60) return 0;
+    if (x < dock.x + 64) return 1;
+    const app_start = dock.x + 72;
+    if (x >= app_start and x < app_start + 44) return 2;
+    if (x >= app_start + 46 and x < app_start + 90) return 3;
+    if (x >= app_start + 92 and x < app_start + 136) return 4;
+    if (x >= app_start + 138 and x < app_start + 182) return 5;
+    if (x >= dock.x + dock.w -| 124) return 6;
+    return 0;
+}
+
 pub fn drawDock() void {
     const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(250, 250, 250);
     const panel_edge = if (s.dark_theme) canvas.color(70, 70, 72) else canvas.color(210, 210, 210);
@@ -3204,24 +3217,42 @@ pub fn drawDock() void {
     const shell = if (s.dark_theme) canvas.color(25, 29, 39) else canvas.color(245, 247, 251);
     canvas.fillRoundedRect(dock.x, dock_y, dock.w, 60, 18, panel_edge);
     canvas.fillRoundedRect(dock.x + 1, dock_y + 1, dock.w -| 2, 58, 17, shell);
-    canvas.fillRoundedRect(dock.x + 9, dock_y + 9, 48, 42, 12, if (s.dark_theme) canvas.color(43, 49, 63) else canvas.color(230, 234, 242));
+    const start_hovered = s.mouse_x >= dock.x + 9 and s.mouse_x < dock.x + 57 and s.mouse_y >= dock_y + 9 and s.mouse_y < dock_y + 51;
+    canvas.fillRoundedRect(dock.x + 9, dock_y + 9, 48, 42, 12, if (start_hovered or s.start_menu_open) (if (s.dark_theme) canvas.color(52, 62, 81) else canvas.color(220, 228, 242)) else if (s.dark_theme) canvas.color(43, 49, 63) else canvas.color(230, 234, 242));
     brand.drawLogo(dock.x + 21, dock_y + 18, 24);
     const app_start = dock.x + 72;
     const icon_x = [_]u64{ app_start, app_start + 46, app_start + 92, app_start + 138 };
     const icon_app = [_]s.App{ .terminal, .files, .settings, .browser };
     for (icon_x, 0..) |x, i| {
         const slot = appSlot(icon_app[i]);
-        const active = s.windows[slot].open and !s.windows[slot].minimized;
-        canvas.fillRoundedRect(x, dock_y + 8, 42, 42, 12, if (active) (if (s.dark_theme) canvas.color(48, 56, 72) else canvas.color(224, 230, 241)) else shell);
+        const running = s.windows[slot].open and !s.windows[slot].minimized;
+        const active = s.active_window == @as(i8, @intCast(slot));
+        const hovered = s.mouse_x >= x and s.mouse_x < x + 42 and s.mouse_y >= dock_y + 8 and s.mouse_y < dock_y + 50;
+        const highlighted = hovered or active;
+        canvas.fillRoundedRect(x, dock_y + 8, 42, 42, 12, if (highlighted) (if (s.dark_theme) canvas.color(52, 62, 81) else canvas.color(224, 230, 241)) else shell);
         drawAppIcon(x + 8, dock_y + 16, 26, icon_app[i], white);
-        if (s.active_window == @as(i8, @intCast(slot))) canvas.fillRoundedRect(x + 15, dock_y + 53, 12, 3, 2, accent);
+        if (running) {
+            const indicator_w: u64 = if (active) 12 else 5;
+            canvas.fillRoundedRect(x + (42 -| indicator_w) / 2, dock_y + 54, indicator_w, 3, 2, if (active) accent else muted);
+        }
+        if (hovered) {
+            const label = appTitle(icon_app[i]);
+            const tip_w = @as(u64, @intCast(label.len)) * 6 + 18;
+            const tip_x = @max(dock.x + 2, @min(x + 21 -| tip_w / 2, dock.x + dock.w -| tip_w -| 2));
+            canvas.fillRoundedRect(tip_x, dock_y -| 28, tip_w, 22, 6, panel_edge);
+            canvas.fillRoundedRect(tip_x + 1, dock_y -| 27, tip_w -| 2, 20, 5, panel);
+            font.drawTextCentered(tip_x, dock_y -| 23, tip_w, 14, label, 1, white);
+        }
     }
 
     const tray_x = dock.x + dock.w -| 116;
     const tray_text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(40, 40, 40);
     const tray_muted = if (s.dark_theme) canvas.color(165, 165, 165) else canvas.color(100, 100, 100);
-    canvas.fillRoundedRect(tray_x, dock_y + 9, 48, 40, 10, if (quick_settings_open) (if (s.dark_theme) canvas.color(58, 65, 80) else canvas.color(220, 226, 237)) else shell);
-    canvas.fillRoundedRect(tray_x + 52, dock_y + 9, 54, 40, 10, if (quick_settings_open) (if (s.dark_theme) canvas.color(58, 65, 80) else canvas.color(220, 226, 237)) else shell);
+    const wifi_hovered = s.mouse_x >= tray_x and s.mouse_x < tray_x + 48 and s.mouse_y >= dock_y + 9 and s.mouse_y < dock_y + 49;
+    const volume_hovered = s.mouse_x >= tray_x + 52 and s.mouse_x < tray_x + 106 and s.mouse_y >= dock_y + 9 and s.mouse_y < dock_y + 49;
+    const tray_highlight = if (s.dark_theme) canvas.color(58, 65, 80) else canvas.color(220, 226, 237);
+    canvas.fillRoundedRect(tray_x, dock_y + 9, 48, 40, 10, if (quick_settings_open or wifi_hovered) tray_highlight else shell);
+    canvas.fillRoundedRect(tray_x + 52, dock_y + 9, 54, 40, 10, if (quick_settings_open or volume_hovered) tray_highlight else shell);
     font.drawTextCentered(tray_x, dock_y + 13, 48, 14, "Wi-Fi", 1, tray_text);
     font.drawTextCentered(tray_x + 52, dock_y + 13, 54, 14, "Volume", 1, tray_text);
     var volume_label: [5]u8 = undefined;

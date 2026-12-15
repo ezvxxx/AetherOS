@@ -44,6 +44,7 @@ pub fn pollMouse() Update {
         const position_changed = clamped_x != s.mouse_x or clamped_y != s.mouse_y;
         if (position_changed) update.cursor_changed = true;
         if (position_changed) {
+            if (desktop.dockHoverState(s.mouse_x, s.mouse_y) != desktop.dockHoverState(@intCast(clamped_x), @intCast(clamped_y))) update.desktop_changed = true;
             desktop.handleMouseMove(@intCast(clamped_x), @intCast(clamped_y));
             if (desktop.isShortcutDragging()) update.desktop_changed = true;
         }
