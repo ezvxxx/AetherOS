@@ -137,7 +137,13 @@ pub fn glyph(ch: u8) [7]u8 {
 }
 
 pub fn drawText(x: u64, y: u64, text: []const u8, scale: u64, ink: u32) void {
-    drawTextSized(x, y, text, scale, @as(u8, @intCast(@min(scale, 4))) * 10, ink);
+    drawTextSized(x, y, text, scale, uiPixelSize(scale), ink);
+}
+
+fn uiPixelSize(scale: u64) u8 {
+    if (scale == 0) return 0;
+    if (scale == 1) return 12;
+    return @as(u8, @intCast(@min(scale, 4))) * 10;
 }
 
 pub fn drawTextSized(x: u64, y: u64, text: []const u8, scale: u64, pixel_size: u8, ink: u32) void {
@@ -271,7 +277,7 @@ pub fn glyphAdvanceSized(codepoint: u21, pixel_size: u8, scale: u8) u16 {
 }
 
 pub fn textWidth(text: []const u8, scale: u64) u64 {
-    return textWidthSized(text, scale, @as(u8, @intCast(@min(scale, 4))) * 10);
+    return textWidthSized(text, scale, uiPixelSize(scale));
 }
 
 pub fn textWidthSized(text: []const u8, scale: u64, pixel_size: u8) u64 {
@@ -296,7 +302,7 @@ pub fn textWidthSized(text: []const u8, scale: u64, pixel_size: u8) u64 {
 pub fn drawTextCentered(x: u64, y: u64, width: u64, height: u64, text: []const u8, scale: u64, ink: u32) void {
     const bounded_scale: u64 = @min(scale, 4);
     const text_width = textWidth(text, bounded_scale);
-    const em_height = bounded_scale * 10;
+    const em_height = uiPixelSize(bounded_scale);
     const draw_x = x + (width -| text_width) / 2;
     const draw_y = y + (height -| em_height) / 2;
     drawText(draw_x, draw_y, text, bounded_scale, ink);
