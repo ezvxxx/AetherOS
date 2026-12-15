@@ -638,8 +638,8 @@ fn configureAr9271Endpoints(port: usize, speed: u8) bool {
     for (ids) |id| contextWord(&input_context, 0, 1).* |= @as(u32, 1) << @intCast(id);
     contextWord(&input_context, 1, 0).* = (@as(u32, speed) << 20) | (@as(u32, 8) << 27);
     contextWord(&input_context, 1, 1).* = @as(u32, @intCast(port + 1)) << 16;
-    const intr_interval_in: u8 = if (speed >= 3) intr_in_interval -| 1 else 3;
-    const intr_interval_out: u8 = if (speed >= 3) intr_out_interval -| 1 else 3;
+    const intr_interval_in = ar9271InterruptInterval(speed, intr_in_interval);
+    const intr_interval_out = ar9271InterruptInterval(speed, intr_out_interval);
     setRadioEndpointContext(2, bulk_out_packet, 2, @intFromPtr(&bulk_out_ring), 0);
     setRadioEndpointContext(5, bulk_in_packet, 6, @intFromPtr(&radio_data_in_ring), 0);
     setRadioEndpointContext(7, intr_in_packet, 7, @intFromPtr(&radio_intr_in_ring), intr_interval_in);
@@ -651,6 +651,16 @@ fn configureAr9271Endpoints(port: usize, speed: u8) bool {
     }
     wifi.markAr9271EndpointsConfigured();
     return true;
+}
+
+/// Convert USB bInterval into the xHCI endpoint-context exponent. High-speed
+/// values are powers of two microframes; full/low-speed values are frames and
+/// xHCI rounds their 8-microframe intervals down to a power of two.
+fn ar9271InterruptInterval(speed: u8, b_interval: u8) u8 {
+    if (speed >= 3) return @min(15, if (b_interval == 0) 0 else b_interval - 1);
+    const microframes = @as(u32, @max(1, b_interval)) * 8;
+    const exponent: u32 = 31 - @as(u32, @clz(microframes));
+    return @intCast(@max(3, @min(10, exponent)));
 }
 
 fn setRadioEndpointContext(id: usize, packet: u16, endpoint_type: u32, ring_address: u64, interval: u8) void {
