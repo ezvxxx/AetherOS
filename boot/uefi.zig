@@ -123,7 +123,7 @@ fn initGraphics() !void {
     // Use the display's EDID native timing rather than the largest mode the
     // graphics device happens to expose (which may be an upscaled mode).
     var mode_selected = false;
-    if (preferredDisplayResolution()) |preferred| {
+    if (preferredDisplayResolution()) |preferred| if (preferred.width <= 1920 and preferred.height <= 1080) {
         var mode_id: u32 = 0;
         while (mode_id < gop.mode.max_mode) : (mode_id += 1) {
             const mode_info = gop.queryMode(mode_id) catch continue;
@@ -140,14 +140,15 @@ fn initGraphics() !void {
                 } else |_| {}
             }
         }
-    }
+    };
 
-    // Some firmware exposes EDID but omits that timing from GOP's mode list.
-    // In that case, leave the small firmware startup mode behind and select
-    // the largest framebuffer mode that fits our memory budget.
+    // Some QEMU firmware exposes a synthetic 2048x2048 mode and omits its
+    // requested EDID timing. Prefer the standard desktop mode, then the
+    // largest GOP mode that fits within that desktop's dimensions.
     if (!mode_selected) {
         var best_mode: ?u32 = null;
         var best_area: u64 = 0;
+        var exact_mode: ?u32 = null;
         var mode_id: u32 = 0;
         while (mode_id < gop.mode.max_mode) : (mode_id += 1) {
             const mode_info = gop.queryMode(mode_id) catch continue;
@@ -155,7 +156,7 @@ fn initGraphics() !void {
             const height: u64 = mode_info.vertical_resolution;
             const usable = mode_info.pixel_format != .blt_only and
                 width != 0 and height != 0 and
-                width <= 4096 and height <= 2160 and
+                width <= 1920 and height <= 1080 and
                 mode_info.pixels_per_scan_line >= mode_info.horizontal_resolution and
                 @as(u64, mode_info.pixels_per_scan_line) * height * 4 <= 64 * 1024 * 1024;
             const area = width * height;
@@ -163,9 +164,10 @@ fn initGraphics() !void {
                 best_area = area;
                 best_mode = mode_id;
             }
+            if (usable and width == 1920 and height == 1080) exact_mode = mode_id;
             bs.freePool(@ptrCast(@alignCast(mode_info))) catch {};
         }
-        if (best_mode) |selected_mode_id| {
+        if (exact_mode orelse best_mode) |selected_mode_id| {
             gop.setMode(selected_mode_id) catch {};
         }
     }
