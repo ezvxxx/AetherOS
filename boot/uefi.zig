@@ -122,6 +122,7 @@ fn initGraphics() !void {
 
     // Use the display's EDID native timing rather than the largest mode the
     // graphics device happens to expose (which may be an upscaled mode).
+    var mode_selected = false;
     if (preferredDisplayResolution()) |preferred| {
         var mode_id: u32 = 0;
         while (mode_id < gop.mode.max_mode) : (mode_id += 1) {
@@ -133,9 +134,39 @@ fn initGraphics() !void {
                 @as(u64, mode_info.pixels_per_scan_line) * mode_info.vertical_resolution * 4 <= 128 * 1024 * 1024;
             bs.freePool(@ptrCast(@alignCast(mode_info))) catch {};
             if (matches) {
-                gop.setMode(mode_id) catch {};
-                break;
+                if (gop.setMode(mode_id)) |_| {
+                    mode_selected = true;
+                    break;
+                } else |_| {}
             }
+        }
+    }
+
+    // Some firmware exposes EDID but omits that timing from GOP's mode list.
+    // In that case, leave the small firmware startup mode behind and select
+    // the largest framebuffer mode that fits our memory budget.
+    if (!mode_selected) {
+        var best_mode: ?u32 = null;
+        var best_area: u64 = 0;
+        var mode_id: u32 = 0;
+        while (mode_id < gop.mode.max_mode) : (mode_id += 1) {
+            const mode_info = gop.queryMode(mode_id) catch continue;
+            const width: u64 = mode_info.horizontal_resolution;
+            const height: u64 = mode_info.vertical_resolution;
+            const usable = mode_info.pixel_format != .blt_only and
+                width != 0 and height != 0 and
+                width <= 4096 and height <= 2160 and
+                mode_info.pixels_per_scan_line >= mode_info.horizontal_resolution and
+                @as(u64, mode_info.pixels_per_scan_line) * height * 4 <= 64 * 1024 * 1024;
+            const area = width * height;
+            if (usable and area > best_area) {
+                best_area = area;
+                best_mode = mode_id;
+            }
+            bs.freePool(@ptrCast(@alignCast(mode_info))) catch {};
+        }
+        if (best_mode) |selected_mode_id| {
+            gop.setMode(selected_mode_id) catch {};
         }
     }
 
