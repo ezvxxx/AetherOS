@@ -154,8 +154,10 @@ pub fn drawTextSized(x: u64, y: u64, text: []const u8, scale: u64, pixel_size: u
         while (offset < text.len and cursor < s.fb.width) {
             const decoded = decodeUtf8(text[offset..]);
             const cached = getGlyph(active_face, decoded.codepoint, pixel_size) orelse {
-                drawBitmapText(cursor, y, text[offset .. offset + decoded.length], scale, ink);
-                cursor += 6 * scale;
+                if (getGlyph(active_face, '?', pixel_size)) |fallback| {
+                    drawCachedGlyph(cursor, y, fallback, ink);
+                    cursor +|= fallback.advance;
+                } else cursor += 6 * scale;
                 offset += decoded.length;
                 continue;
             };
@@ -213,8 +215,13 @@ pub fn drawTextLarge(x: u64, y: u64, text: []const u8, factor: u64, ink: u32) vo
         while (offset < text.len) {
             const decoded = decodeUtf8(text[offset..]);
             const cached = getClockGlyph(active_face, decoded.codepoint, size) orelse {
-                drawBitmapText(cursor, y, text[offset .. offset + decoded.length], factor * 4, ink);
-                cursor += 24 * factor;
+                if (getClockGlyph(active_face, '?', size)) |fallback| {
+                    for (0..fallback.height) |row| for (0..fallback.width) |column| {
+                        const alpha = fallback.alpha[row * clock_glyph_size + column];
+                        if (alpha != 0) blend(cursor + column, y + row, ink, alpha);
+                    };
+                    cursor +|= fallback.advance;
+                } else cursor += 24 * factor;
                 offset += decoded.length;
                 continue;
             };
@@ -236,7 +243,7 @@ pub fn largeTextWidth(text: []const u8, factor: u64) u64 {
         var offset: usize = 0;
         while (offset < text.len) {
             const decoded = decodeUtf8(text[offset..]);
-            width += if (getClockGlyph(active_face, decoded.codepoint, size)) |cached| cached.advance else 24 * factor;
+            width += if (getClockGlyph(active_face, decoded.codepoint, size)) |cached| cached.advance else if (getClockGlyph(active_face, '?', size)) |fallback| fallback.advance else 24 * factor;
             offset += decoded.length;
         }
         return width;
@@ -254,8 +261,13 @@ pub fn drawTextItalicSized(x: u64, y: u64, text: []const u8, scale: u64, pixel_s
         while (offset < text.len and cursor < s.fb.width) {
             const decoded = decodeUtf8(text[offset..]);
             const cached = getGlyph(active_face, decoded.codepoint, pixel_size) orelse {
-                drawText(cursor, y, text[offset .. offset + decoded.length], scale, ink);
-                cursor += 6 * scale;
+                if (getGlyph(active_face, '?', pixel_size)) |fallback| {
+                    for (0..fallback.height) |row| for (0..fallback.width) |column| {
+                        const shear = (@as(u64, fallback.height - 1 - @as(u8, @intCast(row))) * bounded_scale) / 5;
+                        blend(cursor +| shear +| column, y +| row, ink, fallback.alpha[row * max_glyph_size + column]);
+                    };
+                    cursor +|= fallback.advance + bounded_scale;
+                } else cursor += 6 * scale;
                 offset += decoded.length;
                 continue;
             };
@@ -272,6 +284,7 @@ pub fn drawTextItalicSized(x: u64, y: u64, text: []const u8, scale: u64, pixel_s
 pub fn glyphAdvanceSized(codepoint: u21, pixel_size: u8, scale: u8) u16 {
     if (face) |*active_face| {
         if (getGlyph(active_face, codepoint, pixel_size)) |cached| return cached.rounded_advance;
+        if (getGlyph(active_face, '?', pixel_size)) |fallback| return fallback.rounded_advance;
     }
     return 6 * @as(u16, scale);
 }
@@ -289,6 +302,8 @@ pub fn textWidthSized(text: []const u8, scale: u64, pixel_size: u8) u64 {
             const decoded = decodeUtf8(text[offset..]);
             if (getGlyph(active_face, decoded.codepoint, pixel_size)) |cached| {
                 width +|= cached.advance;
+            } else if (getGlyph(active_face, '?', pixel_size)) |fallback| {
+                width +|= fallback.advance;
             } else {
                 width +|= 6 * scale;
             }

@@ -183,13 +183,13 @@ fn blendComponent(source: u32, destination: u32, coverage: u8, size: u8, shift: 
     const max_value: u32 = (@as(u32, 1) << @intCast(size)) - 1;
     const src = (source >> @intCast(shift)) & max_value;
     const dst = (destination >> @intCast(shift)) & max_value;
-    const value = (src * coverage + dst * (16 - coverage) + 8) / 16;
+    const value = (src * coverage + dst * (64 - coverage) + 32) / 64;
     return value << @intCast(shift);
 }
 
 fn blendPixel(x: u64, y: u64, value: u32, coverage: u8) void {
     if (coverage == 0 or x >= s.fb.width or y >= s.fb.height or !inClip(x, y)) return;
-    if (coverage >= 16) {
+    if (coverage >= 64) {
         putPixel(x, y, value);
         return;
     }
@@ -202,21 +202,21 @@ fn blendPixel(x: u64, y: u64, value: u32, coverage: u8) void {
 }
 
 fn roundedCornerCoverage(column: u64, row: u64, radius: u64) u8 {
-    const sample_offsets = [_]i32{ 1, 3, 5, 7 };
-    const radius8: i64 = @intCast(radius * 8);
-    const radius_sq = radius8 * radius8;
+    const sample_offsets = [_]i32{ 1, 3, 5, 7, 9, 11, 13, 15 };
+    const radius16: i64 = @intCast(radius * 16);
+    const radius_sq = radius16 * radius16;
     var covered: u8 = 0;
     for (sample_offsets) |oy| for (sample_offsets) |ox| {
-        const px: i64 = @intCast(column * 8 + @as(u64, @intCast(ox)));
-        const py: i64 = @intCast(row * 8 + @as(u64, @intCast(oy)));
-        const dx = radius8 - px;
-        const dy = radius8 - py;
+        const px: i64 = @intCast(column * 16 + @as(u64, @intCast(ox)));
+        const py: i64 = @intCast(row * 16 + @as(u64, @intCast(oy)));
+        const dx = radius16 - px;
+        const dy = radius16 - py;
         if (dx * dx + dy * dy <= radius_sq) covered += 1;
     };
     return covered;
 }
 
-/// Fill a rounded rectangle with 4x supersampled corner coverage.
+/// Fill a rounded rectangle with 8x supersampled corner coverage.
 pub fn fillRoundedRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32) void {
     if (w == 0 or h == 0) return;
     const r = @min(radius, @min(w / 2, h / 2));
