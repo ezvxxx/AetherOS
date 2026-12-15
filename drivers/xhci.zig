@@ -1371,7 +1371,10 @@ fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
         return null;
     };
     const completion = @as(u8, @truncate(event.status >> 24));
-    if (completion != 1) {
+    // HTC/WMI responses are shorter than the 512-byte receive buffer, so xHCI
+    // completes interrupt-IN TRBs with SHORT_PACKET (13). That is a normal
+    // successful end-of-message for IN; an OUT short packet remains an error.
+    if (completion != 1 and !(input and completion == 13)) {
         diagnostic = if (completion == 6) "AR9271 interrupt endpoint stalled" else "AR9271 interrupt transfer failed";
         return null;
     }
