@@ -24,9 +24,15 @@ var first_data_block: u32 = 1;
 var has_filetype = false;
 var is_ext3 = false;
 var journal_inode_number: u32 = 0;
+var journal_external = false;
+var journal_device: u8 = 0;
+var journal_base_lba: u32 = 0;
+var journal_device_blocks: u32 = 0;
+var root_journal_uuid: [16]u8 = @splat(0);
 var journal_first: u32 = 0;
 var journal_maxlen: u32 = 0;
 var journal_sequence: u32 = 1;
+var journal_compat: u32 = 0;
 var journal_uuid: [16]u8 = @splat(0);
 var tx_depth: u32 = 0;
 var tx_failed = false;
@@ -116,7 +122,7 @@ pub fn mountDevice(d: u8) bool {
 }
 pub fn mountExt3Device(d: u8) bool { return mountDeviceMode(d, true); }
 fn mountDeviceMode(d: u8, want_ext3: bool) bool {
-    mounted=false; is_ext3=false; partition_lba=0; if (d>2) return false;
+    mounted=false; is_ext3=false; journal_external=false; partition_lba=0; if (d>2) return false;
     var first: [1024]u8 = undefined;
     if (!ata.readSector(d, 2, first[0..512]) or !ata.readSector(d, 3, first[512..1024])) return false;
     if (get16(&first, 56) != 0xef53) {
@@ -138,7 +144,9 @@ fn mountDeviceMode(d: u8, want_ext3: bool) bool {
     const incompat_features = get32(&first, 96);
     const supported_incompat: u32 = if (want_ext3) 0x6 else 0x2;
     if ((incompat_features & ~supported_incompat) != 0) return false;
-    if (want_ext3 and get32(&first, 228) != 0) return false; // external journal device is not attached by this driver
+    const journal_dev = get32(&first, 228);
+    const journal_inum = get32(&first, 224);
+    if (want_ext3 and ((journal_inum == 0) == (journal_dev == 0))) return false;
     if (log > 2) return false;
     block_size = @as(u32, 1024) << @intCast(log);
     blocks = get32(&first, 4); inodes = get32(&first, 0); free_blocks = get32(&first, 12); free_inodes = get32(&first, 16); first_data_block = get32(&first, 20);
@@ -149,11 +157,19 @@ fn mountDeviceMode(d: u8, want_ext3: bool) bool {
     const inode_groups = (inodes + inodes_per_group - 1) / inodes_per_group;
     group_count = @max(block_groups, inode_groups);
     device = d; mounted = true; is_ext3 = want_ext3;
-    journal_inode_number = get32(&first, 224);
+    journal_inode_number = journal_inum;
+    @memcpy(&root_journal_uuid, first[208..224]);
+    if (is_ext3 and journal_inode_number == 0) {
+        const ext_journal = findExternalJournal(d, &root_journal_uuid) orelse { panic_handler.trace("ext3: external journal device not found"); mounted = false; return false; };
+        journal_external = true;
+        journal_device = ext_journal.device;
+        journal_base_lba = ext_journal.journal_lba;
+        journal_device_blocks = ext_journal.blocks;
+    }
     var gd: Block = undefined;
     if (!readBlock(descriptorStart(), &gd)) { mounted = false; return false; }
     block_bitmap = get32(&gd, 0); inode_bitmap = get32(&gd, 4); inode_table = get32(&gd, 8);
-    if (is_ext3 and !initializeJournal()) { mounted = false; is_ext3 = false; return false; }
+    if (is_ext3 and !initializeJournal()) { panic_handler.trace("ext3: journal initialization failed"); mounted = false; is_ext3 = false; return false; }
     return true;
 }
 pub fn rootCluster() u32 { return 2; }
@@ -248,22 +264,92 @@ const jbd_tag_escape: u16 = 1;
 const jbd_tag_same_uuid: u16 = 2;
 const jbd_tag_deleted: u16 = 4;
 const jbd_tag_last: u16 = 8;
+const jbd_checksum_feature: u32 = 1;
 fn journalNext(index: u32) u32 { return if (index + 1 >= journal_maxlen) journal_first else index + 1; }
+fn journalCrc32(crc_in: u32, bytes: []const u8) u32 {
+    var crc = crc_in;
+    for (bytes) |byte| {
+        crc ^= @as(u32, byte) << 24;
+        for (0..8) |_| crc = if ((crc & 0x80000000) != 0) (crc << 1) ^ 0x04c11db7 else crc << 1;
+    }
+    return crc;
+}
+fn journalCrc32Block(crc: u32, data: *const Block) u32 { return journalCrc32(crc, data[0..block_size]); }
 fn journalBlockAt(ino: *const [256]u8, index: u32) ?u32 { return dataBlock(ino, index); }
 fn journalRead(ino: *const [256]u8, index: u32, out: *Block) bool {
+    if (journal_external) return rawReadExternalJournal(index, out);
     const home = journalBlockAt(ino, index) orelse return false;
     return rawReadBlock(home, out);
 }
 fn journalWrite(ino: *const [256]u8, index: u32, data: *const Block) bool {
+    if (journal_external) return rawWriteExternalJournal(index, data);
     const home = journalBlockAt(ino, index) orelse return false;
     return rawWriteBlock(home, data);
+}
+fn flushJournal() bool { return ata.flushCache(if (journal_external) journal_device else device); }
+const ExternalJournal = struct { device: u8, journal_lba: u32, blocks: u32 };
+fn readCandidateSuper(d: u8, base_lba: u32, out: *[1024]u8) bool {
+    return ata.readSector(d, base_lba + 2, out[0..512]) and ata.readSector(d, base_lba + 3, out[512..1024]);
+}
+fn findJournalOnPartition(d: u8, base_lba: u32, uuid: *const [16]u8) ?ExternalJournal {
+    if (d == device and base_lba == partition_lba) return null;
+    var sb: [1024]u8 = undefined;
+    if (!readCandidateSuper(d, base_lba, &sb) or get16(&sb, 56) != 0xef53) return null;
+    if ((get32(&sb, 96) & 0x8) == 0 or !std.mem.eql(u8, sb[104..120], uuid)) return null;
+    const log = get32(&sb, 24);
+    if (log > 2 or (@as(u32, 1024) << @intCast(log)) != block_size) return null;
+    const fs_blocks = get32(&sb, 4);
+    const journal_super_block = (2048 + block_size - 1) / block_size;
+    const journal_lba = base_lba + journal_super_block * (block_size / 512);
+    if (journal_lba < base_lba or journal_super_block >= fs_blocks) return null;
+    return .{ .device = d, .journal_lba = journal_lba, .blocks = fs_blocks - journal_super_block };
+}
+fn findExternalJournal(root_device: u8, uuid: *const [16]u8) ?ExternalJournal {
+    for (0..3) |device_idx| {
+        const d: u8 = @intCast(device_idx);
+        if (findJournalOnPartition(d, 0, uuid)) |journal| return journal;
+        var mbr: [512]u8 = undefined;
+        if (!ata.readSector(d, 0, &mbr) or mbr[510] != 0x55 or mbr[511] != 0xaa) continue;
+        for (0..4) |part| {
+            const off = 446 + part * 16;
+            if (mbr[off + 4] != 0x83) continue;
+            const base = get32(&mbr, off + 8);
+            if (base == 0 or (d == root_device and base == partition_lba)) continue;
+            if (findJournalOnPartition(d, base, uuid)) |journal| return journal;
+        }
+    }
+    return null;
+}
+fn rawReadExternalJournal(index: u32, out: *Block) bool {
+    if (index >= journal_device_blocks) return false;
+    var offset: usize = 0;
+    var sector: [512]u8 = undefined;
+    while (offset < block_size) : (offset += 512) {
+        const lba = @as(u64, journal_base_lba) + @as(u64, index) * (block_size / 512) + offset / 512;
+        if (!ata.readSector(journal_device, lba, &sector)) return false;
+        @memcpy(out[offset..][0..512], &sector);
+    }
+    return true;
+}
+fn rawWriteExternalJournal(index: u32, data: *const Block) bool {
+    if (index >= journal_device_blocks) return false;
+    var offset: usize = 0;
+    var sector: [512]u8 = undefined;
+    while (offset < block_size) : (offset += 512) {
+        @memcpy(&sector, data[offset..][0..512]);
+        const lba = @as(u64, journal_base_lba) + @as(u64, index) * (block_size / 512) + offset / 512;
+        if (!ata.writeSector(journal_device, lba, &sector)) return false;
+    }
+    return true;
 }
 fn clearRecoveryFlag() bool {
     const sb_block: u32 = if (block_size == 1024) 1 else 0;
     const sb_off: usize = if (block_size == 1024) 0 else 1024;
     var sb: Block = undefined;
     if (!rawReadBlock(sb_block, &sb)) return false;
-    const incompat = get32(&sb, sb_off + 96) & ~@as(u32, 0x4);
+    const current = get32(&sb, sb_off + 96);
+    if ((current & 0x4) == 0) return true;
+    const incompat = current & ~@as(u32, 0x4);
     put32(&sb, sb_off + 96, incompat);
     return rawWriteBlock(sb_block, &sb) and ata.flushCache(device);
 }
@@ -271,20 +357,20 @@ fn setRecoveryFlag() bool {
     const sb_block: u32 = if (block_size == 1024) 1 else 0;
     const sb_off: usize = if (block_size == 1024) 0 else 1024;
     var sb: Block = undefined;
-    if (!rawReadBlock(sb_block, &sb)) return false;
+    if (!rawReadBlock(sb_block, &sb)) { panic_handler.trace("ext3: cannot read recovery superblock"); return false; }
     put32(&sb, sb_off + 96, get32(&sb, sb_off + 96) | 0x4);
-    if (!rawWriteBlock(sb_block, &sb) or !ata.flushCache(device)) return false;
+    if (!rawWriteBlock(sb_block, &sb)) { panic_handler.trace("ext3: cannot write recovery superblock"); return false; }
+    if (!ata.flushCache(device)) { panic_handler.trace("ext3: cannot flush recovery superblock"); return false; }
     for (0..tx_count) |i| if (tx_blocks[i] == sb_block) put32(&tx_images[i], sb_off + 96, get32(&tx_images[i], sb_off + 96) | 0x4);
     return true;
 }
 fn initializeJournal() bool {
-    if (journal_inode_number == 0) return false;
     var journal_ino: [256]u8 = undefined;
-    if (!inode(journal_inode_number, &journal_ino)) return false;
+    if (!journal_external and (journal_inode_number == 0 or !inode(journal_inode_number, &journal_ino))) return false;
     var js: Block = undefined;
-    if (!journalRead(&journal_ino, 0, &js)) return false;
-    if (getBe32(&js, 0) != jbd_magic or (getBe32(&js, 4) != 3 and getBe32(&js, 4) != 4)) return false;
-    if (getBe32(&js, 12) != block_size) return false;
+    if (!journalRead(&journal_ino, 0, &js)) { panic_handler.trace("ext3: journal superblock read failed"); return false; }
+    if (getBe32(&js, 0) != jbd_magic or (getBe32(&js, 4) != 3 and getBe32(&js, 4) != 4)) { panic_handler.trace("ext3: invalid journal superblock"); return false; }
+    if (getBe32(&js, 12) != block_size) { panic_handler.trace("ext3: journal block size mismatch"); return false; }
     journal_maxlen = getBe32(&js, 16);
     journal_first = getBe32(&js, 20);
     journal_sequence = getBe32(&js, 24);
@@ -292,10 +378,14 @@ fn initializeJournal() bool {
     const compat = getBe32(&js, 36);
     const incompat = getBe32(&js, 40);
     const ro_compat = getBe32(&js, 44);
-    if (journal_first < 1 or journal_maxlen <= journal_first + 2 or journal_maxlen > get32(&journal_ino, 4) / block_size or (incompat & ~@as(u32, jbd_revoke_feature)) != 0 or compat != 0 or ro_compat != 0) return false;
+    const journal_blocks = if (journal_external) journal_device_blocks else get32(&journal_ino, 4) / block_size;
+    if (journal_first < 1 or journal_maxlen <= journal_first + 2 or journal_maxlen > journal_blocks) { panic_handler.trace("ext3: journal range is invalid"); return false; }
+    if ((incompat & ~@as(u32, jbd_revoke_feature)) != 0 or (compat & ~@as(u32, jbd_checksum_feature)) != 0 or ro_compat != 0) { panic_handler.trace("ext3: unsupported journal features"); return false; }
+    journal_compat = compat;
     @memcpy(&journal_uuid, js[48..64]);
-    if (log_start != 0 and !replayJournal(&journal_ino, &js, log_start)) return false;
-    if (!clearRecoveryFlag()) return false;
+    if (!std.mem.eql(u8, &journal_uuid, &root_journal_uuid)) { panic_handler.trace("ext3: journal UUID mismatch"); return false; }
+    if (log_start != 0 and !replayJournal(&journal_ino, &js, log_start)) { panic_handler.trace("ext3: journal replay failed"); return false; }
+    if (!clearRecoveryFlag()) { panic_handler.trace("ext3: recovery flag update failed"); return false; }
     return true;
 }
 fn addRevoke(target: u32, sequence: u32) void {
@@ -328,12 +418,19 @@ fn replayJournal(ino: *const [256]u8, js: *Block, start: u32) bool {
         var pending_revokes: [256]u32 = undefined;
         var pending_revoke_count: usize = 0;
         var committed = false;
+        var transaction_checksum: u32 = 0xffffffff;
         var transaction_blocks: u32 = 0;
         while (transaction_blocks < journal_maxlen) : (transaction_blocks += 1) {
             var rec: Block = undefined;
             if (!journalRead(ino, cursor, &rec)) return false;
             if (getBe32(&rec, 0) != jbd_magic or getBe32(&rec, 8) != sequence) break;
             const kind = getBe32(&rec, 4);
+            if (kind == jbd_commit) {
+                committed = journal_compat == 0 or (rec[12] == 1 and rec[13] == 4 and getBe32(&rec, 16) == transaction_checksum);
+                cursor = journalNext(cursor);
+                break;
+            }
+            if ((journal_compat & jbd_checksum_feature) != 0) transaction_checksum = journalCrc32Block(transaction_checksum, &rec);
             cursor = journalNext(cursor);
             if (kind == jbd_descriptor) {
                 var off: usize = 12;
@@ -349,6 +446,7 @@ fn replayJournal(ino: *const [256]u8, js: *Block, start: u32) bool {
                         var image: Block = undefined;
                         if (!journalRead(ino, cursor, &image)) return false;
                         cursor = journalNext(cursor);
+                        if ((journal_compat & jbd_checksum_feature) != 0) transaction_checksum = journalCrc32Block(transaction_checksum, &image);
                         if ((flags & jbd_tag_escape) != 0) putBe32(&image, 0, jbd_magic);
                         if (!saveReplayImage(target, sequence, &image)) return false;
                     }
@@ -363,9 +461,6 @@ fn replayJournal(ino: *const [256]u8, js: *Block, start: u32) bool {
                     pending_revokes[pending_revoke_count] = getBe32(&rec, off);
                     pending_revoke_count += 1;
                 }
-            } else if (kind == jbd_commit) {
-                committed = true;
-                break;
             } else return false;
         }
         if (!committed) { replay_count = transaction_start_count; break; }
@@ -377,7 +472,7 @@ fn replayJournal(ino: *const [256]u8, js: *Block, start: u32) bool {
     journal_sequence = sequence;
     putBe32(js, 24, sequence);
     putBe32(js, 28, 0);
-    if (!journalWrite(ino, 0, js) or !ata.flushCache(device)) return false;
+    if (!journalWrite(ino, 0, js) or !flushJournal()) return false;
     return true;
 }
 fn beginTransaction() bool {
@@ -403,12 +498,12 @@ fn commitTransaction() bool {
     var journal_ino: [256]u8 = undefined;
     if (!ata.flushCache(device)) { last_write_error = 19; return false; }
     if (!setRecoveryFlag()) { last_write_error = 20; return false; }
-    if (!inode(journal_inode_number, &journal_ino)) { last_write_error = 8; return false; }
+    if (!journal_external and !inode(journal_inode_number, &journal_ino)) { last_write_error = 8; return false; }
     var js: Block = undefined;
     if (!journalRead(&journal_ino, 0, &js)) { last_write_error = 9; return false; }
     const sequence = getBe32(&js, 24);
     putBe32(&js, 28, journal_first);
-    if (!journalWrite(&journal_ino, 0, &js) or !ata.flushCache(device)) { last_write_error = 10; return false; }
+    if (!journalWrite(&journal_ino, 0, &js) or !flushJournal()) { last_write_error = 10; return false; }
     var desc: Block = @splat(0);
     putBe32(&desc, 0, jbd_magic); putBe32(&desc, 4, jbd_descriptor); putBe32(&desc, 8, sequence);
     for (0..tx_count) |i| {
@@ -419,21 +514,25 @@ fn commitTransaction() bool {
     }
     var position = journal_first;
     if (!journalWrite(&journal_ino, position, &desc)) { last_write_error = 11; return false; }
+    var transaction_checksum: u32 = 0xffffffff;
+    if ((journal_compat & jbd_checksum_feature) != 0) transaction_checksum = journalCrc32Block(transaction_checksum, &desc);
     position = journalNext(position);
     for (0..tx_count) |i| {
         var image = tx_images[i];
         if (getBe32(&image, 0) == jbd_magic) putBe32(&image, 0, 0);
         if (!journalWrite(&journal_ino, position, &image)) { last_write_error = 12; return false; }
+        if ((journal_compat & jbd_checksum_feature) != 0) transaction_checksum = journalCrc32Block(transaction_checksum, &image);
         position = journalNext(position);
     }
-    if (!ata.flushCache(device)) { last_write_error = 13; return false; }
+    if (!flushJournal()) { last_write_error = 13; return false; }
     var commit: Block = @splat(0);
     putBe32(&commit, 0, jbd_magic); putBe32(&commit, 4, jbd_commit); putBe32(&commit, 8, sequence);
-    if (!journalWrite(&journal_ino, position, &commit) or !ata.flushCache(device)) { last_write_error = 14; return false; }
+    if ((journal_compat & jbd_checksum_feature) != 0) { commit[12] = 1; commit[13] = 4; putBe32(&commit, 16, transaction_checksum); }
+    if (!journalWrite(&journal_ino, position, &commit) or !flushJournal()) { last_write_error = 14; return false; }
     for (0..tx_count) |i| if (!rawWriteBlock(tx_blocks[i], &tx_images[i])) { last_write_error = 15; return false; };
     if (!ata.flushCache(device)) { last_write_error = 16; return false; }
     putBe32(&js, 24, sequence +% 1); putBe32(&js, 28, 0);
-    if (!journalWrite(&journal_ino, 0, &js) or !ata.flushCache(device)) { last_write_error = 17; return false; }
+    if (!journalWrite(&journal_ino, 0, &js) or !flushJournal()) { last_write_error = 17; return false; }
     if (!clearRecoveryFlag()) { last_write_error = 18; return false; }
     journal_sequence = sequence +% 1;
     tx_count = 0;
@@ -447,7 +546,13 @@ fn endTransaction(success: bool) bool {
     tx_depth -= 1;
     if (tx_depth != 0) return success and !tx_failed;
     if (tx_failed) { rollbackTransaction(); return false; }
-    if (!commitTransaction()) { panic_handler.trace("ext3: journal commit failed"); rollbackTransaction(); return false; }
+    if (!commitTransaction()) {
+        panic_handler.trace("ext3: journal commit failed");
+        var message: [40]u8 = undefined;
+        panic_handler.trace(std.fmt.bufPrint(&message, "ext3 commit stage {d}", .{last_write_error}) catch "ext3 commit stage unknown");
+        rollbackTransaction();
+        return false;
+    }
     return true;
 }
 fn updateSuperCounters() bool {
