@@ -77,6 +77,78 @@ fn setGroupDescriptor(group: u32, desc: *const [32]u8) bool {
     @memcpy(b[off..][0..32], desc);
     return writeBlock(gd_block, &b);
 }
+fn gptCrc32Update(crc_in: u32, bytes: []const u8) u32 {
+    var crc = crc_in;
+    for (bytes) |byte| {
+        crc ^= byte;
+        for (0..8) |_| crc = if ((crc & 1) != 0) (crc >> 1) ^ 0xedb88320 else crc >> 1;
+    }
+    return crc;
+}
+const PartitionTable = struct { gpt: bool, count: u32, entries_lba: u32 = 0, entry_size: u32 = 0 };
+fn partitionTable(d: u8) ?PartitionTable {
+    var mbr: [512]u8 = undefined;
+    if (!ata.readSector(d, 0, &mbr) or mbr[510] != 0x55 or mbr[511] != 0xaa) return null;
+    var protective = false;
+    for (0..4) |i| if (mbr[446 + i * 16 + 4] == 0xee) { protective = true; };
+    if (!protective) return .{ .gpt = false, .count = 4 };
+
+    var header: [512]u8 = undefined;
+    if (!ata.readSector(d, 1, &header) or !std.mem.eql(u8, header[0..8], "EFI PART")) return null;
+    const header_size = get32(&header, 12);
+    if (header_size < 92 or header_size > header.len) return null;
+    const expected_header_crc = get32(&header, 16);
+    put32(&header, 16, 0);
+    if (~gptCrc32Update(0xffffffff, header[0..header_size]) != expected_header_crc) return null;
+    const entries_lba64 = @as(u64, get32(&header, 72)) | (@as(u64, get32(&header, 76)) << 32);
+    const entry_count = get32(&header, 80);
+    const entry_size = get32(&header, 84);
+    if (entries_lba64 > std.math.maxInt(u32) or entry_count == 0 or entry_count > 128 or entry_size < 128 or entry_size > 512 or (entry_size & 7) != 0) return null;
+    const table_bytes = @as(u64, entry_count) * entry_size;
+    var crc: u32 = 0xffffffff;
+    var remaining = table_bytes;
+    var lba = entries_lba64;
+    var sector: [512]u8 = undefined;
+    while (remaining != 0) {
+        if (!ata.readSector(d, lba, &sector)) return null;
+        const n: usize = @intCast(@min(remaining, 512));
+        crc = gptCrc32Update(crc, sector[0..n]);
+        remaining -= n;
+        lba += 1;
+    }
+    if (~crc != get32(&header, 88)) return null;
+    return .{ .gpt = true, .count = entry_count, .entries_lba = @intCast(entries_lba64), .entry_size = entry_size };
+}
+fn partitionStart(d: u8, table: PartitionTable, index: u32) ?u32 {
+    if (index >= table.count) return null;
+    if (!table.gpt) {
+        var mbr: [512]u8 = undefined;
+        if (!ata.readSector(d, 0, &mbr)) return null;
+        const off = 446 + @as(usize, index) * 16;
+        if (mbr[off + 4] != 0x83) return null;
+        const start = get32(&mbr, off + 8);
+        return if (start == 0) null else start;
+    }
+    const byte_offset = @as(u64, index) * table.entry_size;
+    var entry: [512]u8 = @splat(0);
+    var first: [512]u8 = undefined;
+    const lba = @as(u64, table.entries_lba) + byte_offset / 512;
+    if (!ata.readSector(d, lba, &first)) return null;
+    const offset: usize = @intCast(byte_offset % 512);
+    const first_count = @min(512 - offset, table.entry_size);
+    @memcpy(entry[0..first_count], first[offset..][0..first_count]);
+    if (first_count < table.entry_size) {
+        var second: [512]u8 = undefined;
+        if (!ata.readSector(d, lba + 1, &second)) return null;
+        @memcpy(entry[first_count..][0 .. table.entry_size - first_count], second[0 .. table.entry_size - first_count]);
+    }
+    const linux_fs_guid = [_]u8{ 0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4 };
+    if (!std.mem.eql(u8, entry[0..16], &linux_fs_guid)) return null;
+    const first_lba = @as(u64, get32(&entry, 32)) | (@as(u64, get32(&entry, 36)) << 32);
+    const last_lba = @as(u64, get32(&entry, 40)) | (@as(u64, get32(&entry, 44)) << 32);
+    if (first_lba == 0 or first_lba > last_lba or first_lba > std.math.maxInt(u32)) return null;
+    return @intCast(first_lba);
+}
 fn rawReadBlock(block: u32, out: *Block) bool {
     if (block >= blocks) return false;
     var sector: [512]u8 = undefined;
@@ -126,14 +198,11 @@ fn mountDeviceMode(d: u8, want_ext3: bool) bool {
     var first: [1024]u8 = undefined;
     if (!ata.readSector(d, 2, first[0..512]) or !ata.readSector(d, 3, first[512..1024])) return false;
     if (get16(&first, 56) != 0xef53) {
-        var mbr: [512]u8 = undefined;
-        if (!ata.readSector(d, 0, &mbr) or mbr[510] != 0x55 or mbr[511] != 0xaa) return false;
+        const table = partitionTable(d) orelse return false;
         var found = false;
-        for (0..4) |part| {
-            const off = 446 + part * 16;
-            if (mbr[off + 4] != 0x83) continue;
-            partition_lba = get32(&mbr, off + 8);
-            if (partition_lba == 0 or !ata.readSector(d, partition_lba + 2, first[0..512]) or !ata.readSector(d, partition_lba + 3, first[512..1024])) continue;
+        for (0..table.count) |part| {
+            partition_lba = partitionStart(d, table, @intCast(part)) orelse continue;
+            if (!ata.readSector(d, @as(u64, partition_lba) + 2, first[0..512]) or !ata.readSector(d, @as(u64, partition_lba) + 3, first[512..1024])) continue;
             if (get16(&first, 56) == 0xef53) { found = true; break; }
         }
         if (!found) return false;
@@ -308,13 +377,10 @@ fn findExternalJournal(root_device: u8, uuid: *const [16]u8) ?ExternalJournal {
     for (0..3) |device_idx| {
         const d: u8 = @intCast(device_idx);
         if (findJournalOnPartition(d, 0, uuid)) |journal| return journal;
-        var mbr: [512]u8 = undefined;
-        if (!ata.readSector(d, 0, &mbr) or mbr[510] != 0x55 or mbr[511] != 0xaa) continue;
-        for (0..4) |part| {
-            const off = 446 + part * 16;
-            if (mbr[off + 4] != 0x83) continue;
-            const base = get32(&mbr, off + 8);
-            if (base == 0 or (d == root_device and base == partition_lba)) continue;
+        const table = partitionTable(d) orelse continue;
+        for (0..table.count) |part| {
+            const base = partitionStart(d, table, @intCast(part)) orelse continue;
+            if (d == root_device and base == partition_lba) continue;
             if (findJournalOnPartition(d, base, uuid)) |journal| return journal;
         }
     }
@@ -627,8 +693,8 @@ fn allocInode() ?u32 {
 fn find(parent:u32,name:[]const u8) ?u32 {
     var ino:[256]u8=undefined; if(!inode(parent,&ino))return null; const size=get32(&ino,4); var pos:u32=0;
     while(pos<size){const blk=dataBlock(&ino,pos/block_size) orelse return null; var b:Block=undefined;if(!readBlock(blk,&b))return null;
-        var off:usize=@intCast(pos%block_size); while(off+8<=block_size and pos<size){const nlen=b[off+6];const rec=get16(&b,off+4); if(rec<8 or off+rec>block_size)return null;
-            if(nlen>0 and nlen<=rec-8 and nlen==name.len and stdEql(b[off+8..][0..nlen],name))return get32(&b,off);
+        var off:usize=@intCast(pos%block_size); while(off+8<=block_size and pos<size){const nlen:u8=if(has_filetype)b[off+6] else @truncate(get16(&b,off+6));const rec=get16(&b,off+4); if(rec<8 or off+rec>block_size)return null;
+            if(get32(&b,off)!=0 and nlen>0 and nlen<=rec-8 and nlen==name.len and stdEql(b[off+8..][0..nlen],name))return get32(&b,off);
             off+=rec; pos+=rec; if(off==block_size)break;
         }
     } return null;
@@ -672,13 +738,13 @@ fn appendEntry(parent:u32,name:[]const u8,child:u32,kind:u8)bool {
     while(pos<size){const bi=pos/block_size;const blk=dataBlock(&p,bi) orelse break;var b:Block=undefined;if(!readBlock(blk,&b))return false;var off:usize=@intCast(pos%block_size);
         while(off+8<=block_size){const rec=get16(&b,off+4);if(rec<8 or off+rec>block_size)return false;const existing_need=(8+b[off+6]+3)&~@as(usize,3);
             if(get32(&b,off)==0 and rec>=need or rec>=existing_need+need){const available:usize=if(get32(&b,off)==0)rec else rec-existing_need;const dest=if(get32(&b,off)==0)off else off+existing_need;const slot=@min(available,block_size-dest);if(slot<need)break;
-                if(get32(&b,off)!=0)put16(&b,off+4,@intCast(existing_need));put32(&b,dest,child);put16(&b,dest+4,@intCast(slot));b[dest+6]=@intCast(name.len);b[dest+7]=kind;@memcpy(b[dest+8..][0..name.len],name);return writeBlock(blk,&b);}
+                if(get32(&b,off)!=0)put16(&b,off+4,@intCast(existing_need));put32(&b,dest,child);put16(&b,dest+4,@intCast(slot));b[dest+6]=@intCast(name.len);b[dest+7]=if(has_filetype)kind else 0;@memcpy(b[dest+8..][0..name.len],name);return writeBlock(blk,&b);}
             off+=rec;pos+=rec;if(off==block_size)break;
         }
     }
     const bi=(size+block_size-1)/block_size;const blk=dataBlock(&p,bi) orelse allocBlock() orelse return false;
     if(bi>=12+block_size/4)return false;if(bi>=12){var ptr=get32(&p,88);if(ptr==0){ptr=allocBlock() orelse return false;put32(&p,88,ptr);put32(&p,28,get32(&p,28)+block_size/512);if(!saveInode(parent,&p))return false;}var ib:Block=undefined;if(!readBlock(ptr,&ib))return false;put32(&ib,@as(usize,bi-12)*4,blk);if(!writeBlock(ptr,&ib))return false;}else put32(&p,40+@as(usize,bi)*4,blk);
-    var b:Block=@splat(0);put32(&b,0,child);put16(&b,4,@intCast(block_size));b[6]=@intCast(name.len);b[7]=kind;@memcpy(b[8..][0..name.len],name);if(!writeBlock(blk,&b))return false;
+    var b:Block=@splat(0);put32(&b,0,child);put16(&b,4,@intCast(block_size));b[6]=@intCast(name.len);b[7]=if(has_filetype)kind else 0;@memcpy(b[8..][0..name.len],name);if(!writeBlock(blk,&b))return false;
     put32(&p,4,(bi+1)*block_size);put32(&p,28,get32(&p,28)+block_size/512);return saveInode(parent,&p);
 }
 pub fn writeFile(name:[]const u8,data:[]const u8)bool{return writeFileAt(2,name,data);}
@@ -736,7 +802,7 @@ pub fn makeDirectory(parent: u32, name: []const u8) bool {
 fn makeDirectoryImpl(parent:u32,name:[]const u8)bool {
     if(name.len==0 or name.len>255 or find(parent,name)!=null)return false;const n=allocInode() orelse return false;const blk=allocBlock() orelse return false;
     var ino:[256]u8=@splat(0);put16(&ino,0,0x41ed);put32(&ino,4,block_size);put32(&ino,28,block_size/512);put32(&ino,40,blk);put16(&ino,26,2);if(!saveInode(n,&ino))return false;
-    var b:Block=@splat(0);put32(&b,0,n);put16(&b,4,12);b[6]=1;b[7]=2;b[8]='.';put32(&b,12,parent);put16(&b,16,@intCast(block_size-12));b[18]=2;b[19]=2;b[20]='.';b[21]='.';if(!writeBlock(blk,&b))return false;
+    var b:Block=@splat(0);put32(&b,0,n);put16(&b,4,12);b[6]=1;b[7]=if(has_filetype)2 else 0;b[8]='.';put32(&b,12,parent);put16(&b,16,@intCast(block_size-12));b[18]=2;b[19]=if(has_filetype)2 else 0;b[20]='.';b[21]='.';if(!writeBlock(blk,&b))return false;
     if (!appendEntry(parent,name,n,2)) return false;
     var p: [256]u8 = undefined; if (inode(parent, &p)) { put16(&p, 26, get16(&p, 26) + 1); _ = saveInode(parent, &p); }
     _ = ata.flushCache(device);
