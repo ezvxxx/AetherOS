@@ -455,9 +455,9 @@ fn enumerateStorage(port: usize) bool {
         diagnostic = "xHCI: SET_CONFIGURATION failed";
         return false;
     }
-    // Endpoint IDs: OUT=2*n-1, IN=2*n. Configure both bulk endpoint contexts.
-    const out_id: usize = @as(usize, mass_out_ep) * 2 - 1;
-    const in_id: usize = @as(usize, mass_in_ep) * 2;
+    // xHCI DCI = endpoint number * 2 + direction (OUT=0, IN=1).
+    const out_id: usize = @as(usize, mass_out_ep) * 2;
+    const in_id: usize = @as(usize, mass_in_ep) * 2 + 1;
     if (out_id >= max_endpoint_contexts or in_id >= max_endpoint_contexts) {
         diagnostic = "USB storage endpoint number unsupported";
         return false;
@@ -631,18 +631,19 @@ fn configureAr9271Endpoints(port: usize, speed: u8) bool {
     // Build one input context for all four pipes and preserve the addressed
     // device slot. Endpoint context IDs are derived from USB endpoint number
     // and direction as required by xHCI.
-    const ids = [_]usize{ 1, 4, 6, 7 };
+    // xHCI Device Context Indices for USB endpoints 0x01, 0x82, 0x83, 0x04.
+    const ids = [_]usize{ 2, 5, 7, 8 };
     @memset(&input_context, 0);
     contextWord(&input_context, 0, 1).* = 1;
     for (ids) |id| contextWord(&input_context, 0, 1).* |= @as(u32, 1) << @intCast(id);
-    contextWord(&input_context, 1, 0).* = (@as(u32, speed) << 20) | (@as(u32, 7) << 27);
+    contextWord(&input_context, 1, 0).* = (@as(u32, speed) << 20) | (@as(u32, 8) << 27);
     contextWord(&input_context, 1, 1).* = @as(u32, @intCast(port + 1)) << 16;
     const intr_interval_in: u8 = if (speed >= 3) intr_in_interval -| 1 else 3;
     const intr_interval_out: u8 = if (speed >= 3) intr_out_interval -| 1 else 3;
-    setRadioEndpointContext(1, bulk_out_packet, 2, @intFromPtr(&bulk_out_ring), 0);
-    setRadioEndpointContext(4, bulk_in_packet, 6, @intFromPtr(&radio_data_in_ring), 0);
-    setRadioEndpointContext(6, intr_in_packet, 7, @intFromPtr(&radio_intr_in_ring), intr_interval_in);
-    setRadioEndpointContext(7, intr_out_packet, 3, @intFromPtr(&radio_intr_out_ring), intr_interval_out);
+    setRadioEndpointContext(2, bulk_out_packet, 2, @intFromPtr(&bulk_out_ring), 0);
+    setRadioEndpointContext(5, bulk_in_packet, 6, @intFromPtr(&radio_data_in_ring), 0);
+    setRadioEndpointContext(7, intr_in_packet, 7, @intFromPtr(&radio_intr_in_ring), intr_interval_in);
+    setRadioEndpointContext(8, intr_out_packet, 3, @intFromPtr(&radio_intr_out_ring), intr_interval_out);
     const configured = runCommand(@intFromPtr(&input_context), 0, (12 << 10) | (@as(u32, slot_id) << 24));
     if (configured == null or ((configured.?.status >> 24) & 0xff) != 1) {
         diagnostic = "xHCI could not configure AR9271 HTC endpoints";
@@ -1360,7 +1361,7 @@ fn wmiFlushReceive() bool {
 
 fn radioInterruptTransfer(input: bool, bytes: []u8) ?usize {
     if (bytes.len == 0 or bytes.len > radio_buffer.len or slot_id == 0) return null;
-    const endpoint_id: u8 = if (input) 6 else 7;
+    const endpoint_id: u8 = if (input) 7 else 8;
     const ring = if (input) &radio_intr_in_ring else &radio_intr_out_ring;
     const index = if (input) &radio_intr_in_index else &radio_intr_out_index;
     const cycle = if (input) &radio_intr_in_cycle else &radio_intr_out_cycle;
@@ -1415,7 +1416,7 @@ fn submitAr9271Rx() bool {
         radio_data_in_index = 0;
         radio_data_in_cycle ^= 1;
     }
-    write32(doorbell_offset + @as(u32, slot_id) * 4, 4); // Endpoint context 4: bulk IN.
+    write32(doorbell_offset + @as(u32, slot_id) * 4, 5); // DCI 5: USB endpoint 2 IN.
     radio_data_in_outstanding = true;
     return true;
 }
@@ -1427,12 +1428,12 @@ pub fn pollAr9271Rx() usize {
     var accepted: usize = 0;
     var drained: usize = 0;
     while (drained < event_count) : (drained += 1) {
-        var event = takeDeferredTransfer(slot_id, 4);
+        var event = takeDeferredTransfer(slot_id, 5);
         if (event == null) {
             const next = popHardwareEvent() orelse break;
             if (((next.control >> 10) & 0x3f) == 32 and
                 ((next.control >> 24) & 0xff) == slot_id and
-                ((next.control >> 16) & 0x1f) == 4)
+                ((next.control >> 16) & 0x1f) == 5)
             {
                 event = next;
             } else {
@@ -1508,7 +1509,7 @@ fn setBulkContext(id: usize, packet: u16, input: bool) void {
 
 fn bulkTransfer(input: bool, buffer: []u8) bool {
     if (buffer.len == 0 or buffer.len > bulk_buffer.len) return false;
-    const id: usize = if (input) @as(usize, mass_in_ep) * 2 else @as(usize, mass_out_ep) * 2 - 1;
+    const id: usize = if (input) @as(usize, mass_in_ep) * 2 + 1 else @as(usize, mass_out_ep) * 2;
     var ring = if (input) &bulk_in_ring else &bulk_out_ring;
     const index = if (input) &bulk_in_index else &bulk_out_index;
     const cycle = if (input) &bulk_in_cycle else &bulk_out_cycle;
