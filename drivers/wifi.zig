@@ -78,6 +78,7 @@ var scan_active = false;
 var scan_complete = false;
 var scan_failed = false;
 var current_scan_channel: u8 = 0;
+var ar9271_driver_error: ?[]const u8 = null;
 
 /// Refresh the wireless PCI inventory after `pci.init()`.
 pub fn init() void {
@@ -93,6 +94,7 @@ pub fn init() void {
     scan_complete = false;
     scan_failed = false;
     current_scan_channel = 0;
+    ar9271_driver_error = null;
     ar9271_eeprom_word_count = 0;
     ar9271_eeprom_info = null;
     for (pci.devices()) |device| {
@@ -144,6 +146,7 @@ pub fn resetAr9271State() void {
     scan_complete = false;
     scan_failed = false;
     current_scan_channel = 0;
+    ar9271_driver_error = null;
     ar9271_eeprom_word_count = 0;
     ar9271_eeprom_info = null;
     @memset(&ar9271_eeprom_words, 0);
@@ -168,6 +171,17 @@ pub fn markAr9271EepromReady() void {
 
 pub fn markAr9271RadioInitialized() void {
     ar9271_radio_initialized = true;
+    ar9271_driver_error = null;
+}
+
+/// Preserve the exact hardware bring-up or receive failure for the Wi-Fi UI.
+/// The USB driver's general diagnostic can later change while polling storage.
+pub fn setAr9271DriverError(message: ?[]const u8) void {
+    ar9271_driver_error = message;
+}
+
+pub fn ar9271DriverError() ?[]const u8 {
+    return ar9271_driver_error;
 }
 
 pub fn ar9271CanScan() bool {
@@ -181,6 +195,7 @@ pub fn beginAr9271Scan() bool {
     scan_complete = false;
     scan_failed = false;
     current_scan_channel = 1;
+    ar9271_driver_error = null;
     return true;
 }
 
@@ -499,6 +514,7 @@ pub fn vendorName(vendor_id: u16) []const u8 {
 
 pub fn description() []const u8 {
     if (count == 0) return "No supported Wi-Fi adapter detected";
+    if (ar9271_driver_error) |message| return message;
     if (ar9271_radio_initialized) return if (scan_active) "AR9271 passive scan in progress" else "AR9271 receive path ready";
     if (ar9271_eeprom_ready) return "AR9271 EEPROM validated; radio calibration and channel setup pending";
     if (ar9271_register_interface_ready) return "AR9271 firmware and WMI register link ready; radio initialization pending";
@@ -520,7 +536,7 @@ pub fn scanResultText(result: ScanResult) []const u8 {
     return switch (result) {
         .no_adapter => "No Wi-Fi adapter detected",
         .started => "Scanning nearby Wi-Fi networks",
-        .failed => "Wi-Fi scan could not be started",
+        .failed => ar9271_driver_error orelse "Wi-Fi scan could not be started",
         .driver_unavailable => if (ar9271_eeprom_ready) "AR9271 EEPROM is valid; radio calibration and channel scanning are incomplete" else if (ar9271_register_interface_ready) "AR9271 WMI register link works; EEPROM and radio initialization are incomplete" else if (ar9271_htc_ready) "AR9271 HTC link works; WMI initialization is incomplete" else if (ar9271_runtime_endpoints_ready) "AR9271 USB is ready, but HTC/WMI radio initialization is incomplete" else if (ar9271_firmware_loaded) "AR9271 runtime USB interface is not ready yet" else "Wi-Fi scan needs a chipset driver",
     };
 }

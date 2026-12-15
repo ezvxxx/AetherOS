@@ -1590,7 +1590,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 }
                 return;
             }
-            const slider_y = bounds.y + 194;
+            const slider_y = bounds.y + 194 +| wifiResultRows() * 18;
             if (y >= slider_y -| 8 and y < slider_y + 18) {
                 volume_slider_dragging = true;
                 setQuickVolume(x);
@@ -3094,8 +3094,12 @@ const QuickSettingsBounds = struct { x: u64, y: u64, w: u64, h: u64 };
 
 fn quickSettingsBounds() QuickSettingsBounds {
     const w = @min(@as(u64, 300), s.fb.width -| 16);
-    const h: u64 = 260;
+    const h: u64 = 260 + wifiResultRows() * 18;
     return .{ .x = s.fb.width -| w -| 8, .y = s.fb.height -| 54 -| h -| 8, .w = w, .h = h };
+}
+
+fn wifiResultRows() u64 {
+    return @intCast(@min(wifi.accessPoints().len, 5));
 }
 
 fn setQuickVolume(mouse_x: u64) void {
@@ -3120,7 +3124,9 @@ fn drawQuickSettings() void {
     canvas.fillRoundedRect(bounds.x + 1, bounds.y + 1, bounds.w -| 2, bounds.h -| 2, 11, panel);
     font.drawText(bounds.x + 18, bounds.y + 17, "Quick settings", 1, text);
 
-    canvas.fillRoundedRect(bounds.x + 12, bounds.y + 42, bounds.w -| 24, 100, 8, card);
+    const rows = wifiResultRows();
+    const wifi_card_height = 100 + rows * 18;
+    canvas.fillRoundedRect(bounds.x + 12, bounds.y + 42, bounds.w -| 24, wifi_card_height, 8, card);
     font.drawText(bounds.x + 22, bounds.y + 54, "Wi-Fi", 1, text);
     if (wifi.adapters().len != 0) {
         const device = wifi.adapters()[0];
@@ -3145,14 +3151,28 @@ fn drawQuickSettings() void {
         const scan_text = if (scan.scanning)
             std.fmt.bufPrint(&scan_line, "Scanning channel {d}/13", .{scan.channel}) catch "Scanning Wi-Fi"
         else if (scan.failed)
-            "Scan failed; check adapter"
+            wifi.ar9271DriverError() orelse "Scan failed; check adapter"
         else if (scan.complete and scan.access_point_count == 0)
             "No networks found"
         else if (scan.complete)
             std.fmt.bufPrint(&scan_line, "{d} found: {s}", .{ scan.access_point_count, name[0..name_len] }) catch "Scan complete"
         else
-            "Ready to scan nearby networks";
+            wifi.description();
         font.drawText(bounds.x + 22, bounds.y + 92, scan_text, 1, muted);
+        for (wifi.accessPoints()[0..@intCast(rows)], 0..) |point, index| {
+            var ssid: [32]u8 = @splat(0);
+            const row_name_len: usize = if (point.ssid_len == 0) 6 else point.ssid_len;
+            if (point.ssid_len == 0) {
+                @memcpy(ssid[0..6], "Hidden");
+            } else {
+                for (point.ssid[0..row_name_len], 0..) |byte, byte_index| {
+                    ssid[byte_index] = if (byte >= 32 and byte <= 126) byte else '?';
+                }
+            }
+            var row: [96]u8 = undefined;
+            const row_text = std.fmt.bufPrint(&row, "{s}  {d} dBm  {s}", .{ ssid[0..row_name_len], point.rssi_dbm, @tagName(point.security) }) catch "Wi-Fi network";
+            font.drawText(bounds.x + 22, bounds.y + 139 + @as(u64, @intCast(index)) * 18, row_text, 1, muted);
+        }
     } else {
         font.drawText(bounds.x + 22, bounds.y + 75, "No adapter detected", 1, muted);
         font.drawText(bounds.x + 22, bounds.y + 92, "Nearby network scan unavailable", 1, muted);
@@ -3162,18 +3182,19 @@ fn drawQuickSettings() void {
     canvas.fillRoundedRect(scan_x, scan_y, 110, 26, 6, active);
     font.drawTextCentered(scan_x, scan_y + 5, 110, 16, "Scan networks", 1, if (s.dark_theme) canvas.color(30, 30, 32) else canvas.color(250, 250, 250));
 
-    font.drawText(bounds.x + 22, bounds.y + 157, "Volume", 1, text);
+    const controls_offset = rows * 18;
+    font.drawText(bounds.x + 22, bounds.y + 157 + controls_offset, "Volume", 1, text);
     var volume_label: [5]u8 = undefined;
     const volume_text = std.fmt.bufPrint(&volume_label, "{d}%", .{audio.volume()}) catch "--%";
-    font.drawText(bounds.x + bounds.w -| 46, bounds.y + 157, volume_text, 1, muted);
+    font.drawText(bounds.x + bounds.w -| 46, bounds.y + 157 + controls_offset, volume_text, 1, muted);
     const slider_x = bounds.x + 22;
     const slider_w = bounds.w -| 44;
-    const slider_y = bounds.y + 194;
+    const slider_y = bounds.y + 194 + controls_offset;
     canvas.fillRoundedRect(slider_x, slider_y, slider_w, 5, 2, edge);
     const filled = slider_w * audio.volume() / 100;
     canvas.fillRoundedRect(slider_x, slider_y, filled, 5, 2, active);
     canvas.fillRoundedRect(slider_x +| filled -| 5, slider_y -| 4, 13, 13, 6, active);
 
     const ethernet = if (!s.ethernet_present) "Ethernet: not detected" else if (!s.ethernet_link_up) "Ethernet: disconnected" else if (s.network_configured) "Ethernet: connected" else "Ethernet: getting address";
-    font.drawText(bounds.x + 22, bounds.y + 222, ethernet, 1, muted);
+    font.drawText(bounds.x + 22, bounds.y + 222 + controls_offset, ethernet, 1, muted);
 }

@@ -349,10 +349,14 @@ fn enumerateStorage(port: usize) bool {
         if (is_ar9271) {
             if (!wifi.ar9271FirmwareLoaded()) {
                 diagnostic = "AR9271 detected; configuring radio USB endpoints";
-                if (!configureAr9271Endpoints(port, speed)) return false;
+                if (!configureAr9271Endpoints(port, speed)) {
+                    wifi.setAr9271DriverError(diagnostic);
+                    return false;
+                }
                 diagnostic = "AR9271 endpoints configured; uploading radio firmware";
                 if (!downloadAr9271Firmware()) {
                     diagnostic = "AR9271 firmware upload failed";
+                    wifi.setAr9271DriverError(diagnostic);
                     return false;
                 }
                 // AR9271 firmware starts in place. Keep its USB slot and the
@@ -383,6 +387,7 @@ fn enumerateStorage(port: usize) bool {
                         diagnostic = "AR9271 HTC ready but WMI register read failed";
                     }
                 }
+                if (!ar9271_radio_initialized) wifi.setAr9271DriverError(diagnostic);
                 return true;
             }
             diagnostic = "AR9271 radio already initialized; scan path pending";
@@ -1190,11 +1195,16 @@ fn switchAr9271ReceiveChannel(channel: u8) bool {
 /// Start a passive scan on 2.4 GHz channels 1..13. Channel dwell is scheduled
 /// across main-loop polls so drawing, keyboard input, and Ethernet stay live.
 pub fn startAr9271Scan() bool {
+    if (radio_data_in_failed) {
+        wifi.setAr9271DriverError(diagnostic);
+        return false;
+    }
     if (!ar9271_radio_initialized or ar9271_scan_active or !wifi.beginAr9271Scan()) return false;
     if (!switchAr9271ReceiveChannel(1)) {
         ar9271_scan_active = false;
         wifi.finishAr9271Scan(false);
         diagnostic = "AR9271 could not tune channel 1";
+        wifi.setAr9271DriverError(diagnostic);
         return false;
     }
     ar9271_scan_active = true;
@@ -1208,6 +1218,12 @@ pub fn startAr9271Scan() bool {
 
 /// Advance the passive channel sweep. Returns true when the UI status changes.
 pub fn pollAr9271Scan() bool {
+    if (ar9271_scan_active and radio_data_in_failed) {
+        ar9271_scan_active = false;
+        wifi.finishAr9271Scan(false);
+        wifi.setAr9271DriverError(diagnostic);
+        return true;
+    }
     if (!ar9271_scan_active or kernel_state.uptime() < ar9271_scan_deadline) return false;
     if (ar9271_scan_channel < 13) {
         const next_channel = ar9271_scan_channel + 1;
@@ -1215,6 +1231,7 @@ pub fn pollAr9271Scan() bool {
             ar9271_scan_active = false;
             wifi.finishAr9271Scan(false);
             diagnostic = "AR9271 channel sweep stopped after a tune failure";
+            wifi.setAr9271DriverError(diagnostic);
             return true;
         }
         ar9271_scan_channel = next_channel;
@@ -1225,7 +1242,10 @@ pub fn pollAr9271Scan() bool {
     ar9271_scan_active = false;
     const returned_to_home_channel = switchAr9271ReceiveChannel(1);
     wifi.finishAr9271Scan(returned_to_home_channel);
-    if (!returned_to_home_channel) diagnostic = "AR9271 scan finished; return-to-channel-1 tune failed";
+    if (!returned_to_home_channel) {
+        diagnostic = "AR9271 scan finished; return-to-channel-1 tune failed";
+        wifi.setAr9271DriverError(diagnostic);
+    }
     return true;
 }
 
