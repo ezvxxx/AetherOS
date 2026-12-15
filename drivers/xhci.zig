@@ -823,7 +823,9 @@ fn wmiReadRegister(address: u32, value: *u32) bool {
 
 /// Read one 16-bit AR9271 EEPROM word. The EEPROM address is exposed through
 /// the MAC register window; a read of its mapped address starts the operation,
-/// then H_EEP_STS_DATA is polled until BUSY and PROT_ACCESS clear.
+/// then H_EEP_STS_DATA is polled until BUSY and PROT_ACCESS clear. This
+/// follows ath9k's USB EEPROM accessor: BUSY_ACCESS and ABSENT_ACCESS are
+/// status history flags and are not part of its completion mask.
 fn wmiReadEepromWord(offset: u16, value: *u16) bool {
     const address = 0x2000 + (@as(u32, offset) << 2);
     var ignored: u32 = 0;
@@ -834,7 +836,6 @@ fn wmiReadEepromWord(offset: u16, value: *u16) bool {
         var status: u32 = 0;
         if (!wmiReadRegister(0x407c, &status)) return false;
         if ((status & 0x0005_0000) != 0) continue; // EEPROM BUSY or protected access.
-        if ((status & 0x000a_0000) != 0) return false; // busy access or absent EEPROM.
         value.* = @truncate(status & 0xffff);
         return true;
     }
