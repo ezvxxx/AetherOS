@@ -1671,9 +1671,9 @@ pub fn handleMousePress(x: u64, y: u64) void {
         quick_settings_open = false;
     }
     if (s.start_menu_open) {
-        const menu_y = s.fb.height -| 732;
-        if (x >= 16 and x < 264 and y >= menu_y and y < s.fb.height -| 56) {
-            const offset_y = y - menu_y;
+        const bounds = startMenuBounds();
+        if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
+            const offset_y = y - bounds.y;
             if (offset_y >= 520 and offset_y < 556) {
                 s.start_menu_open = false;
                 s.screen_locked = true;
@@ -3225,37 +3225,52 @@ pub fn drawDock() void {
     if (quick_settings_open) drawQuickSettings();
 
     if (s.start_menu_open) {
-        const menu_y = s.fb.height -| 732;
+        const bounds = startMenuBounds();
+        const start_x = bounds.x;
+        const menu_y = bounds.y;
         const menu_outline = if (s.dark_theme) canvas.color(88, 88, 90) else canvas.color(205, 205, 205);
-        canvas.fillRoundedRect(10, menu_y, 252, 680, 14, menu_outline);
-        canvas.fillRoundedRect(11, menu_y + 1, 250, 678, 13, panel);
-        font.drawText(28, menu_y + 15, "AetherOS", 1, accent);
-        canvas.fillRoundedRect(22, menu_y + 42, 228, 26, 6, if (s.dark_theme) canvas.color(15, 20, 29) else canvas.color(255, 255, 255));
-        font.drawText(30, menu_y + 51, if (start_search_len == 0) "Search apps" else start_search[0..start_search_len], 1, if (start_search_len == 0) muted else white);
+        canvas.fillRoundedRect(start_x, menu_y, bounds.w, bounds.h, 14, menu_outline);
+        canvas.fillRoundedRect(start_x + 1, menu_y + 1, bounds.w -| 2, bounds.h -| 2, 13, panel);
+        font.drawText(start_x + 18, menu_y + 15, "AetherOS", 1, accent);
+        canvas.fillRoundedRect(start_x + 12, menu_y + 42, bounds.w -| 24, 26, 6, if (s.dark_theme) canvas.color(15, 20, 29) else canvas.color(255, 255, 255));
+        font.drawText(start_x + 20, menu_y + 51, if (start_search_len == 0) "Search apps" else start_search[0..start_search_len], 1, if (start_search_len == 0) muted else white);
         var visible_row: usize = 0;
         for (menu_apps) |app| {
             if (!appMatches(app)) continue;
             const row_y = menu_y + 78 + @as(u64, @intCast(visible_row)) * 28;
             if (row_y + 26 >= menu_y + 516) break;
             const label = appTitle(app);
-            drawAppIcon(22, row_y + 2, 26, app, white);
-            font.drawText(52, row_y + 10, label, 1, white);
+            drawAppIcon(start_x + 12, row_y + 2, 26, app, white);
+            font.drawText(start_x + 42, row_y + 10, label, 1, white);
             visible_row += 1;
         }
-        if (visible_row == 0) font.drawText(28, menu_y + 88, "No matching apps", 1, muted);
-        font.drawText(52, menu_y + 532, "Lock screen", 1, white);
-        font.drawText(52, menu_y + 568, "Sleep", 1, if (acpi.sleepSupported()) white else muted);
-        font.drawText(52, menu_y + 604, "Shut down", 1, if (acpi.canShutdown()) white else muted);
-        font.drawText(52, menu_y + 640, "Restart", 1, white);
+        if (visible_row == 0) font.drawText(start_x + 18, menu_y + 88, "No matching apps", 1, muted);
+        font.drawText(start_x + 42, menu_y + 532, "Lock screen", 1, white);
+        font.drawText(start_x + 42, menu_y + 568, "Sleep", 1, if (acpi.sleepSupported()) white else muted);
+        font.drawText(start_x + 42, menu_y + 604, "Shut down", 1, if (acpi.canShutdown()) white else muted);
+        font.drawText(start_x + 42, menu_y + 640, "Restart", 1, white);
     }
 }
 
 const QuickSettingsBounds = struct { x: u64, y: u64, w: u64, h: u64 };
 
+const StartMenuBounds = struct { x: u64, y: u64, w: u64, h: u64 };
+
+fn startMenuBounds() StartMenuBounds {
+    const dock = dockLayout();
+    const w: u64 = 252;
+    const h: u64 = 680;
+    const anchor_center = dock.x + 32;
+    const x = @max(@as(u64, 8), @min(anchor_center -| w / 2, s.fb.width -| w -| 8));
+    const y = dock.y -| h -| 10;
+    return .{ .x = x, .y = y, .w = w, .h = h };
+}
+
 fn quickSettingsBounds() QuickSettingsBounds {
     const w = @min(@as(u64, 300), s.fb.width -| 16);
     const h: u64 = 260 + wifiResultRows() * 18;
-    return .{ .x = s.fb.width -| w -| 8, .y = s.fb.height -| 68 -| h -| 8, .w = w, .h = h };
+    const dock = dockLayout();
+    return .{ .x = @max(@as(u64, 8), @min(dock.x + dock.w -| w, s.fb.width -| w -| 8)), .y = dock.y -| h -| 8, .w = w, .h = h };
 }
 
 fn wifiResultRows() u64 {
