@@ -66,7 +66,7 @@ pub fn pollMouse() Update {
             const wheel = @as(i8, @bitCast(s.mouse_packet[3] << 4)) >> 4;
             if (wheel != 0) {
                 if (s.active_window >= 0 and s.windows[@intCast(s.active_window)].app == .files) {
-                    s.scroll_offset = @max(0, @min(s.scroll_offset + @as(i32, wheel) * 24, 72));
+                    s.scroll_offset = @max(0, @min(s.scroll_offset + @as(i32, wheel) * 32, desktop.filesScrollMax()));
                 } else if (browser.isActive()) {
                     browser.scroll(-@as(i32, wheel) * 3);
                 } else {

@@ -1191,7 +1191,7 @@ pub fn pollKeyboard() bool {
                     else => 20,
                 };
                 browser.scroll(delta);
-            } else if (nav == 0x49) s.scroll_offset = @max(0, s.scroll_offset - 48) else if (nav == 0x51) s.scroll_offset = @min(72, s.scroll_offset + 48);
+            } else if (nav == 0x49) s.scroll_offset = @max(0, s.scroll_offset - 96) else if (nav == 0x51) s.scroll_offset = @min(desktop.filesScrollMax(), s.scroll_offset + 96);
             changed = true;
             active_window_only_update = true;
             continue;

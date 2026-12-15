@@ -695,8 +695,15 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
         const win = s.windows[index];
         if (!win.open or win.minimized or x < win.x or x >= win.x + win.w or y < win.y or y >= win.y + win.h) continue;
         desktop_menu = .none;
-        if (win.app != .files or y < win.y + 72 or y >= win.y + win.h -| 32) return;
-        const row: usize = @intCast((y - (win.y + 72) + @as(u64, @intCast(s.scroll_offset))) / 20);
+        if (win.app != .files or y < win.y + 78 or y >= win.y + win.h -| 24) return;
+        const count = if (search.query_len != 0) search.result_count else s.fs_entry_count;
+        const row = filesEntryAt(win, x, y, count) orelse {
+            s.active_window = @intCast(index);
+            menu_x = @min(x, s.fb.width -| 174);
+            desktop_menu_y = @min(y, s.fb.height -| 54);
+            desktop_menu = .explorer_background;
+            return;
+        };
         if (search.query_len != 0) {
             if (row >= search.result_count) {
                 s.active_window = @intCast(index);
@@ -739,6 +746,62 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
         pending_shortcut_y = position.y;
         desktop_menu = .background;
     }
+}
+
+fn filesSidebarWidth(win: s.Window) u64 {
+    return @min(@as(u64, 180), @max(@as(u64, 116), win.w / 4));
+}
+
+fn filesGridColumns(win: s.Window) usize {
+    const usable = win.w -| filesSidebarWidth(win) -| 20;
+    return @intCast(@max(@as(u64, 1), usable / 88));
+}
+
+fn filesGridCellWidth(win: s.Window) u64 {
+    const usable = win.w -| filesSidebarWidth(win) -| 20;
+    return @max(@as(u64, 72), usable / filesGridColumns(win));
+}
+
+fn filesEntryAt(win: s.Window, x: u64, y: u64, count: usize) ?usize {
+    const main_left = win.x + filesSidebarWidth(win);
+    const grid_top = win.y + 78;
+    if (x < main_left or y < grid_top or y >= win.y + win.h -| 24) return null;
+    const cell_w = filesGridCellWidth(win);
+    const col: usize = @intCast((x - main_left) / cell_w);
+    if (col >= filesGridColumns(win)) return null;
+    const row: usize = @intCast((y - grid_top + @as(u64, @intCast(@max(0, s.scroll_offset)))) / 100);
+    const index = row * filesGridColumns(win) + col;
+    return if (index < count) index else null;
+}
+
+pub fn filesScrollMax() i32 {
+    if (s.active_window < 0) return 0;
+    const win = s.windows[@intCast(s.active_window)];
+    if (!win.open or win.app != .files) return 0;
+    const count = if (search.query_len != 0) search.result_count else s.fs_entry_count;
+    const total_rows = (count + filesGridColumns(win) - 1) / filesGridColumns(win);
+    const visible_rows: usize = @intCast(@max(@as(u64, 1), (win.h -| 106) / 100));
+    return @intCast((total_rows * 100) -| (visible_rows * 100));
+}
+
+fn goFilesHome() void {
+    if (!s.fs_mounted) return;
+    const root = fat32.rootCluster();
+    const home = fat32.changeDirectory(root, "home") orelse return;
+    const account = s.account_name[0..nameLen(&s.account_name)];
+    const account_dir = fat32.changeDirectory(home, account) orelse home;
+    s.fs_current_directory = account_dir;
+    s.fs_current_path = @splat(0);
+    const path_len = if (account_dir == home) @as(usize, 5) else @min(6 + account.len, s.fs_current_path.len);
+    @memcpy(s.fs_current_path[0..5], "/home");
+    if (account_dir != home and path_len > 6) {
+        s.fs_current_path[5] = '/';
+        @memcpy(s.fs_current_path[6..path_len], account[0 .. path_len - 6]);
+    }
+    s.fs_current_path_len = path_len;
+    search.reset();
+    s.scroll_offset = 0;
+    s.fs_entry_count = fat32.listDirectory(account_dir, &s.fs_entries);
 }
 
 pub fn handleMouseMove(x: u64, y: u64) void {
@@ -2007,35 +2070,53 @@ pub fn handleMousePress(x: u64, y: u64) void {
             }
             return;
         }
-        if (win.app == .files and y >= win.y + 38 and y < win.y + 62) {
+        if (win.app == .files and x >= win.x + 1 and x < win.x + filesSidebarWidth(win.*) and y >= win.y + 32 and y < win.y + win.h -| 24) {
+            const local_y = y - win.y;
+            if (local_y >= 61 and local_y < 84) {
+                goFilesHome();
+            } else if (local_y >= 87 and local_y < 110) {
+                goFilesHome();
+            } else if (local_y >= 132 and local_y < 158) {
+                if (usb.storageReady() and fat32.primaryDevice() != 2) {
+                    selectFilesystemVolume(!fat32.usbSelected());
+                } else navigateExplorerPath(null);
+            } else if (local_y >= 158 and local_y < 182 and usb.storageReady() and fat32.primaryDevice() != 2) {
+                ejectUsbStorage();
+            }
+            return;
+        }
+        if (win.app == .files and y >= win.y + 32 and y < win.y + 74) {
+            const sidebar_w = filesSidebarWidth(win.*);
             const search_w = @min(@as(u64, 200), win.w / 3);
             const search_x = win.x + win.w -| 18 -| search_w;
             if (x >= search_x) {
                 search.focused = true;
-            } else if (x >= win.x + 18) {
-                if (usb.storageReady() and fat32.primaryDevice() != 2 and x < win.x + 48) {
-                    selectFilesystemVolume(!fat32.usbSelected());
-                } else if (usb.storageReady() and fat32.primaryDevice() != 2 and x < win.x + 102) {
-                    ejectUsbStorage();
-                } else {
-                    const path_start = win.x + 18 + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 84) else 0);
-                    if (x >= path_start) {
-                        const character_index: usize = @intCast((x - path_start) / 6);
-                        if (character_index < s.fs_current_path_len) navigateExplorerPath(explorerPathComponentAt(character_index));
+            } else if (x >= win.x + sidebar_w + 12) {
+                if (x < win.x + sidebar_w + 64) {
+                    goFilesHome();
+                } else if (s.fs_current_path_len > 1) {
+                    var last_component: ?usize = null;
+                    for (s.fs_current_path[0..s.fs_current_path_len], 0..) |ch, char_index| {
+                        if (ch == '/' and char_index != 0) last_component = explorerPathComponentAt(char_index + 1);
                     }
+                    if (last_component) |component| navigateExplorerPath(component);
                 }
             }
             return;
         }
-        if (win.app == .files and y >= win.y + 72) {
-            const row: usize = @intCast((y - (win.y + 72) + @as(u64, @intCast(s.scroll_offset))) / 20);
+        if (win.app == .files and y >= win.y + 78) {
+            const count = if (search.query_len != 0) search.result_count else s.fs_entry_count;
+            const item_index = filesEntryAt(win.*, x, y, count);
             if (search.query_len != 0) {
-                if (row < search.result_count) openFile(search.results[row].entry.name[0..search.results[row].entry.name_len], search.results[row].parent_cluster);
+                if (item_index) |result_index| {
+                    const result = search.results[result_index];
+                    openFile(result.entry.name[0..result.entry.name_len], result.parent_cluster);
+                }
                 search.focused = false;
                 return;
             }
-            if (row < s.fs_entry_count) {
-                const entry = s.fs_entries[row];
+            if (item_index) |entry_index| {
+                const entry = s.fs_entries[entry_index];
                 const name = entry.name[0..entry.name_len];
                 if ((entry.attributes & 0x10) != 0) {
                     if (fat32.changeDirectory(s.fs_current_directory, name)) |next| {
@@ -2062,6 +2143,8 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 }
                 return;
             }
+            search.focused = false;
+            return;
         }
         if (y < win.y + 30) {
             const title_x = x - win.x;
@@ -2125,15 +2208,16 @@ pub fn drawWindow(index: usize) void {
     if (!win.open or win.minimized) return;
     const bounds = canvas.clipBounds();
     if (win.x >= bounds.right or win.y >= bounds.bottom or win.x +| win.w <= bounds.left or win.y +| win.h <= bounds.top) return;
-    const panel = if (s.dark_theme) canvas.color(27, 27, 29) else canvas.color(250, 250, 250);
-    const title = if (s.dark_theme) (if (s.active_window == @as(i8, @intCast(index))) canvas.color(48, 48, 50) else canvas.color(34, 34, 36)) else (if (s.active_window == @as(i8, @intCast(index))) canvas.color(232, 232, 232) else canvas.color(242, 242, 242));
-    const border = if (s.dark_theme) canvas.color(78, 78, 80) else canvas.color(205, 205, 205);
+    const is_files = win.app == .files;
+    const panel = if (is_files and s.dark_theme) canvas.color(27, 30, 39) else if (s.dark_theme) canvas.color(27, 27, 29) else canvas.color(250, 250, 250);
+    const title = if (is_files and s.dark_theme) canvas.color(34, 38, 49) else if (s.dark_theme) (if (s.active_window == @as(i8, @intCast(index))) canvas.color(48, 48, 50) else canvas.color(34, 34, 36)) else (if (s.active_window == @as(i8, @intCast(index))) canvas.color(232, 232, 232) else canvas.color(242, 242, 242));
+    const border = if (is_files and s.dark_theme) canvas.color(75, 82, 98) else if (s.dark_theme) canvas.color(78, 78, 80) else canvas.color(205, 205, 205);
     const text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(32, 32, 32);
     const muted = if (s.dark_theme) canvas.color(158, 158, 158) else canvas.color(95, 95, 95);
     const accent = if (s.dark_theme) canvas.color(205, 205, 205) else canvas.color(55, 55, 55);
-    canvas.fillRoundedRect(win.x, win.y, win.w, win.h, 6, border);
-    canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, 5, panel);
-    canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, 5, title);
+    canvas.fillRoundedRect(win.x, win.y, win.w, win.h, if (is_files) 10 else 6, border);
+    canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, if (is_files) 9 else 5, panel);
+    canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, if (is_files) 8 else 5, title);
     canvas.fillRoundedRect(win.x + 12, win.y + 9, 12, 12, 6, canvas.color(255, 95, 86));
     canvas.fillRoundedRect(win.x + 30, win.y + 9, 12, 12, 6, canvas.color(255, 189, 46));
     canvas.fillRoundedRect(win.x + 48, win.y + 9, 12, 12, 6, canvas.color(39, 201, 63));
@@ -2152,6 +2236,9 @@ pub fn drawWindow(index: usize) void {
         const suffix_x = name_x + @as(u64, @intCast(name_capacity)) * 6;
         font.drawText(suffix_x, title_y, ")", 1, text);
         if (s.editor_dirty) font.drawText(suffix_x + 6, title_y, "*", 1, canvas.color(255, 190, 64));
+    } else if (win.app == .files) {
+        const label = "Files";
+        font.drawText(win.x + win.w / 2 -| 12, win.y + 11, label, 1, text);
     } else if (win.app == .browser) {
         font.drawText(win.x + 72, win.y + 11, "Browser", 1, text);
         const document_title = browser.documentTitle();
@@ -2182,61 +2269,91 @@ pub fn drawWindow(index: usize) void {
     const cy = win.y + 52;
     switch (win.app) {
         .files => {
-            if (s.fs_mounted) {
-                const search_w = @min(@as(u64, 200), win.w / 3);
-                const search_x = win.x + win.w -| 18 -| search_w;
-                if (usb.storageReady() and fat32.primaryDevice() != 2) {
-                    const volume_label = if (fat32.usbSelected()) "USB" else "Disk";
-                    canvas.fillRoundedRect(cx -| 4, win.y + 39, 32, 22, 4, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(232, 232, 232));
-                    font.drawText(cx + 2, win.y + 47, volume_label, 1, text);
-                    canvas.fillRoundedRect(win.x + 50, win.y + 39, 48, 22, 4, if (s.dark_theme) canvas.color(58, 58, 60) else canvas.color(232, 232, 232));
-                    font.drawText(win.x + 55, win.y + 47, "Eject", 1, text);
+            const sidebar_w = filesSidebarWidth(win);
+            const sidebar_x = win.x + 1;
+            const sidebar_y = win.y + 30;
+            const sidebar_h = win.h -| 31;
+            const sidebar_bg = if (s.dark_theme) canvas.color(23, 25, 32) else canvas.color(241, 243, 247);
+            const content_bg = if (s.dark_theme) canvas.color(27, 30, 39) else canvas.color(252, 252, 253);
+            const divider = if (s.dark_theme) canvas.color(53, 57, 68) else canvas.color(220, 223, 230);
+            const secondary = if (s.dark_theme) canvas.color(147, 155, 171) else canvas.color(112, 119, 132);
+            canvas.fillRect(sidebar_x, sidebar_y, sidebar_w, sidebar_h, sidebar_bg);
+            canvas.fillRect(sidebar_x + sidebar_w, sidebar_y, 1, sidebar_h, divider);
+            canvas.fillRect(sidebar_x + sidebar_w + 1, sidebar_y, win.w -| sidebar_w -| 2, sidebar_h, content_bg);
+            font.drawText(win.x + 12, win.y + 46, "FAVORITES", 1, secondary);
+            canvas.fillRoundedRect(win.x + 8, win.y + 59, sidebar_w -| 16, 22, 4, if (s.dark_theme) canvas.color(47, 53, 68) else canvas.color(226, 231, 243));
+            font.drawText(win.x + 18, win.y + 67, "> Home", 1, text);
+            font.drawText(win.x + 18, win.y + 91, "> Recent", 1, text);
+            font.drawText(win.x + 12, win.y + 119, "LOCATIONS", 1, secondary);
+            if (!usb.storageReady() or fat32.primaryDevice() == 2 or fat32.usbSelected()) canvas.fillRoundedRect(win.x + 8, win.y + 132, sidebar_w -| 16, 22, 4, if (s.dark_theme) canvas.color(47, 53, 68) else canvas.color(226, 231, 243));
+            font.drawText(win.x + 18, win.y + 140, if (fat32.usbSelected()) "[] USB Drive" else "[] Aether disk", 1, text);
+            if (usb.storageReady() and fat32.primaryDevice() != 2) font.drawText(win.x + 18, win.y + 164, "Eject USB", 1, secondary);
+
+            const main_left = win.x + sidebar_w;
+            const breadcrumb_x = main_left + 14;
+            const breadcrumb_y = win.y + 47;
+            font.drawText(breadcrumb_x, breadcrumb_y, "Home", 1, secondary);
+            font.drawText(breadcrumb_x + 31, breadcrumb_y, ">", 1, secondary);
+            var leaf_start: usize = 0;
+            if (s.fs_current_path_len > 1) {
+                var i: usize = 1;
+                while (i < s.fs_current_path_len) : (i += 1) {
+                    if (s.fs_current_path[i] == '/') leaf_start = i + 1;
                 }
-                const path_start = cx + (if (usb.storageReady() and fat32.primaryDevice() != 2) @as(u64, 84) else 0);
-                for (s.fs_current_path[0..s.fs_current_path_len], 0..) |ch, i| {
-                    const path_x = path_start + @as(u64, @intCast(i)) * 6;
-                    if (path_x + 6 >= search_x -| 8) break;
-                    const color = if (ch == '/') muted else accent;
-                    font.drawText(path_x, win.y + 46, &.{ch}, 1, color);
-                }
-            } else font.drawText(cx, win.y + 46, "No disk", 1, muted);
+            }
+            const leaf = if (leaf_start < s.fs_current_path_len) s.fs_current_path[leaf_start..s.fs_current_path_len] else "Home";
+            const leaf_len = @min(leaf.len, @as(usize, @intCast((win.w -| sidebar_w -| 250) / 6)));
+            font.drawText(breadcrumb_x + 43, breadcrumb_y, leaf[0..leaf_len], 1, text);
+            if (usb.storageReady() and fat32.primaryDevice() != 2) font.drawText(main_left + 14, win.y + 62, if (fat32.usbSelected()) "USB Drive" else "Aether disk", 1, secondary);
             const search_w = @min(@as(u64, 200), win.w / 3);
             const search_x = win.x + win.w -| 18 -| search_w;
             const search_y = win.y + 38;
-            canvas.fillRect(search_x, search_y, search_w, 24, if (s.dark_theme) canvas.color(15, 15, 15) else canvas.color(255, 255, 255));
+            canvas.fillRoundedRect(search_x, search_y, search_w, 24, 5, if (s.dark_theme) canvas.color(20, 22, 29) else canvas.color(255, 255, 255));
+            canvas.fillRoundedRect(search_x, search_y, search_w, 1, 1, divider);
+            canvas.fillRoundedRect(search_x, search_y + 23, search_w, 1, 1, divider);
             const query_text = if (search.query_len == 0) "Search" else search.query[0..search.query_len];
             const visible_chars: usize = @intCast((search_w -| 12) / 6);
             const query_start = if (query_text.len > visible_chars) query_text.len - visible_chars else 0;
-            font.drawText(search_x + 6, search_y + 8, query_text[query_start..], 1, if (search.query_len == 0) muted else text);
+            font.drawText(search_x + 8, search_y + 8, query_text[query_start..], 1, if (search.query_len == 0) muted else text);
             if (s.fs_mounted) {
-                if (search.query_len != 0) {
-                    for (search.results[0..search.result_count], 0..) |result, item_index| {
-                        const row_y = win.y + 72 + @as(u64, @intCast(item_index)) * 20 -| @as(u64, @intCast(s.scroll_offset));
-                        if (row_y > win.y + win.h -| 32) break;
-                        if (isRenamingEntry(result.entry, result.parent_cluster)) {
-                            drawInlineRename(cx -| 4, row_y -| 3, win.w -| 48, 18, text);
-                        } else font.drawText(cx, row_y, result.entry.name[0..result.entry.name_len], 1, text);
-                        font.drawText(cx + @as(u64, result.entry.name_len) * 6 + 12, row_y, result.parent_name[0..result.parent_name_len], 1, muted);
-                    }
-                    if (search.result_count == 0) font.drawText(cx, win.y + 74, if (!search.has_searched) "Press Enter to find matching files" else search.status, 1, muted);
-                } else {
-                    for (s.fs_entries[0..s.fs_entry_count], 0..) |entry, item_index| {
-                        const row_y = win.y + 72 + @as(u64, @intCast(item_index)) * 20 -| @as(u64, @intCast(s.scroll_offset));
-                        if (row_y > win.y + win.h -| 32) break;
-                        if (selected_explorer_directory == s.fs_current_directory and selected_explorer_entry != null and selected_explorer_entry.?.name_len == entry.name_len and std.mem.eql(u8, selected_explorer_entry.?.name[0..entry.name_len], entry.name[0..entry.name_len])) {
-                            canvas.fillRoundedRect(cx -| 5, row_y -| 3, win.w -| 36, 18, 4, if (s.dark_theme) canvas.color(59, 59, 62) else canvas.color(224, 228, 234));
-                        }
-                        if (isRenamingEntry(entry, s.fs_current_directory)) {
-                            drawInlineRename(cx -| 4, row_y -| 3, win.w -| 48, 18, text);
+                const entry_count = if (search.query_len != 0) search.result_count else s.fs_entry_count;
+                const columns = filesGridColumns(win);
+                const cell_w = filesGridCellWidth(win);
+                const grid_top = win.y + 82;
+                const scroll: u64 = @intCast(@max(0, s.scroll_offset));
+                for (0..entry_count) |item_index| {
+                    const row = item_index / columns;
+                    const col = item_index % columns;
+                    const tile_x = main_left + 10 + @as(u64, @intCast(col)) * cell_w;
+                    const tile_y = grid_top + @as(u64, @intCast(row)) * 100 -| scroll;
+                    if (tile_y + 94 < grid_top or tile_y >= win.y + win.h -| 20) continue;
+                    const entry = if (search.query_len != 0) search.results[item_index].entry else s.fs_entries[item_index];
+                    const parent = if (search.query_len != 0) search.results[item_index].parent_cluster else s.fs_current_directory;
+                    const selected = selected_explorer_directory == parent and selected_explorer_entry != null and selected_explorer_entry.?.name_len == entry.name_len and std.mem.eql(u8, selected_explorer_entry.?.name[0..entry.name_len], entry.name[0..entry.name_len]);
+                    if (selected) canvas.fillRoundedRect(tile_x + 4, tile_y + 2, cell_w -| 8, 78, 5, if (s.dark_theme) canvas.color(49, 57, 76) else canvas.color(224, 232, 247));
+                    if (isRenamingEntry(entry, parent)) {
+                        drawInlineRename(tile_x + 2, tile_y + 62, cell_w -| 4, 18, text);
+                    } else {
+                        if ((entry.attributes & 0x10) != 0) {
+                            const folder = canvas.color(226, 185, 91);
+                            canvas.fillRoundedRect(tile_x + cell_w / 2 -| 11, tile_y + 24, 34, 15, 2, folder);
+                            canvas.fillRoundedRect(tile_x + cell_w / 2 -| 9, tile_y + 20, 15, 7, 2, folder);
                         } else {
-                            font.drawText(cx, row_y, entry.name[0..entry.name_len], 1, text);
-                            if ((entry.attributes & 0x10) != 0) font.drawText(cx + @as(u64, entry.name_len) * 6, row_y, "/", 1, accent);
+                            const name = entry.name[0..entry.name_len];
+                            const is_ath = std.mem.endsWith(u8, name, ".ath");
+                            const paper = if (is_ath) canvas.color(179, 155, 255) else canvas.color(223, 239, 250);
+                            canvas.fillRoundedRect(tile_x + cell_w / 2 -| 9, tile_y + 15, 20, 26, 3, paper);
+                            const ink = if (is_ath) canvas.color(96, 72, 170) else canvas.color(83, 143, 177);
+                            canvas.fillRect(tile_x + cell_w / 2 -| 5, tile_y + 22, 11, 2, ink);
+                            canvas.fillRect(tile_x + cell_w / 2 -| 5, tile_y + 27, 11, 2, ink);
+                            canvas.fillRect(tile_x + cell_w / 2 -| 5, tile_y + 32, 8, 2, ink);
                         }
+                        const max_name: usize = @intCast(@max(1, (cell_w -| 12) / 6));
+                        font.drawText(tile_x + 6, tile_y + 52, entry.name[0..@min(entry.name_len, max_name)], 1, text);
                     }
                 }
-                if (search.query_len == 0 and s.fs_entry_count == 0) font.drawText(cx, win.y + 72, "(empty)", 1, muted);
-            }
-            font.drawText(cx, win.y + win.h -| 20, "Double-click to open; drag a file onto an app", 1, muted);
+                if (entry_count == 0) font.drawText(main_left + 18, win.y + 100, if (search.query_len == 0) "This folder is empty" else if (!search.has_searched) "Press Enter to search all files" else search.status, 1, muted);
+            } else font.drawText(main_left + 18, win.y + 100, "No disk is mounted", 1, muted);
         },
         .settings => {
             font.drawText(cx, cy, "Personalization", 1, text);
