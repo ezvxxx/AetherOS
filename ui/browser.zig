@@ -9,6 +9,7 @@ const tls = @import("../network/tls.zig");
 const e1000 = @import("../drivers/e1000.zig");
 const rtc = @import("../drivers/rtc.zig");
 const heap = @import("../memory/heap.zig");
+const vm = @import("../memory/vm.zig");
 const panic_report = @import("../system/panic.zig");
 const web_engine = @import("web_engine.zig");
 const svg = @import("../graphics/svg.zig");
@@ -82,7 +83,7 @@ var history_panel = false;
 var downloads_panel = false;
 var downloads: [8]Download = @splat(.{});
 var download_count: usize = 0;
-var response: [max_response]u8 = undefined;
+var response: []u8 = &.{};
 var body_buffer: [max_page_response]u8 = undefined;
 // Resource fetches can happen while renderHtml is still reading body_buffer.
 // Keep CSS, image, and download bodies separate so fetching a stylesheet does
@@ -91,6 +92,15 @@ var resource_body_buffer: [max_resource_response]u8 = undefined;
 var trust_bundle: std.crypto.Certificate.Bundle = .empty;
 var trust_ready = false;
 var trust_lock: std.Io.RwLock = .init;
+
+fn ensureResponseBuffer() bool {
+    if (response.len == max_response) return true;
+    const page_count = max_response / 4096;
+    const pages = vm.allocatePages(page_count) orelse return false;
+    response = pages[0..max_response];
+    return true;
+}
+
 fn setMessage(text: []const u8) void {
     message_len = @min(text.len, message.len);
     @memcpy(message[0..message_len], text[0..message_len]);
@@ -203,8 +213,12 @@ pub fn closeTab(index: usize) bool {
     return true;
 }
 
-pub fn tabCount() usize { return browser_tab_count; }
-pub fn activeTab() usize { return active_browser_tab; }
+pub fn tabCount() usize {
+    return browser_tab_count;
+}
+pub fn activeTab() usize {
+    return active_browser_tab;
+}
 pub fn tabTitle(index: usize) []const u8 {
     if (index >= browser_tab_count) return "";
     const tab = if (index == active_browser_tab) BrowserTab{ .title = web_engine.page_title, .title_len = web_engine.page_title_len, .url = address, .url_len = address_len } else browser_tabs[index];
@@ -436,6 +450,11 @@ fn responseComplete(bytes: []const u8) bool {
 }
 
 fn collectResponse(socket: u8, secure: bool, host: []const u8, request: []const u8) usize {
+    if (!ensureResponseBuffer()) {
+        setMessage("Not enough memory for the browser response buffer.");
+        net.tcpClose(socket);
+        return 0;
+    }
     var response_len: usize = 0;
     if (secure) {
         panic_report.trace("TLS: starting verified handshake");
@@ -935,6 +954,10 @@ fn fetchImage(url_text: []const u8) ?media.Picture {
 }
 
 fn navigate(url_text: []const u8, remember: bool) void {
+    if (!ensureResponseBuffer()) {
+        setMessage("Not enough memory for the browser response buffer.");
+        return;
+    }
     web_engine.clear();
     var parsed = parseUrl(url_text) orelse {
         setMessage("Enter a valid HTTP or HTTPS address.");
