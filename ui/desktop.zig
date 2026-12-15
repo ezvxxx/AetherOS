@@ -3194,6 +3194,7 @@ fn dockLayout() DockLayout {
 }
 
 pub fn dockHoverState(x: u64, y: u64) u8 {
+    if (s.screen_locked) return 0;
     const dock = dockLayout();
     if (x < dock.x or x >= dock.x + dock.w or y < dock.y or y >= dock.y + 60) return 0;
     if (x < dock.x + 64) return 1;
@@ -3204,6 +3205,16 @@ pub fn dockHoverState(x: u64, y: u64) u8 {
     if (x >= app_start + 138 and x < app_start + 182) return 5;
     if (x >= dock.x + dock.w -| 124) return 6;
     return 0;
+}
+
+pub fn drawDockRegion() void {
+    const dock = dockLayout();
+    const left = dock.x -| 172;
+    const top = dock.y -| 34;
+    const right = @min(dock.x + dock.w + 172, s.fb.width);
+    const bottom = s.fb.height;
+    drawDesktopRegion(left, top, right - left, bottom - top);
+    canvas.presentRegion(left, top, right - left, bottom - top);
 }
 
 pub fn drawDock() void {

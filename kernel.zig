@@ -233,6 +233,8 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
                 panic_handler.trace("ui: first frame presented");
                 frame_trace_pending = false;
             }
+        } else if (mouse_update.dock_changed and canvas.hasBackbuffer() and !state.screen_locked) {
+            desktop.drawDockRegion();
         } else if (clock_changed and state.screen_locked) {
             desktop.drawDesktop();
             canvas.presentChangedFrame();

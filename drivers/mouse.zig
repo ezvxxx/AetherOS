@@ -3,7 +3,7 @@ const desktop = @import("../ui/desktop.zig");
 const browser = @import("../ui/browser.zig");
 const io = @import("../arch/io.zig");
 
-pub const Update = struct { cursor_changed: bool = false, desktop_changed: bool = false };
+pub const Update = struct { cursor_changed: bool = false, desktop_changed: bool = false, dock_changed: bool = false };
 
 pub fn pollMouse() Update {
     var update: Update = .{};
@@ -44,7 +44,7 @@ pub fn pollMouse() Update {
         const position_changed = clamped_x != s.mouse_x or clamped_y != s.mouse_y;
         if (position_changed) update.cursor_changed = true;
         if (position_changed) {
-            if (desktop.dockHoverState(s.mouse_x, s.mouse_y) != desktop.dockHoverState(@intCast(clamped_x), @intCast(clamped_y))) update.desktop_changed = true;
+            if (desktop.dockHoverState(s.mouse_x, s.mouse_y) != desktop.dockHoverState(@intCast(clamped_x), @intCast(clamped_y))) update.dock_changed = true;
             desktop.handleMouseMove(@intCast(clamped_x), @intCast(clamped_y));
             if (desktop.isShortcutDragging()) update.desktop_changed = true;
         }
