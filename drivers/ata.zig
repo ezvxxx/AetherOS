@@ -76,6 +76,19 @@ fn waitDataRequest() bool {
     return false;
 }
 
+fn waitFlushComplete() bool {
+    // ATA FLUSH CACHE may remain busy longer than a normal PIO sector
+    // command while a disk persists buffered writes.
+    var tries: u32 = 0;
+    while (tries < 20_000_000) : (tries += 1) {
+        const status = in8(0x1f7);
+        last_status = status;
+        if (status == 0 or status == 0xff) return false;
+        if ((status & 0x80) == 0) return (status & 0x21) == 0;
+    }
+    return false;
+}
+
 fn selectSector(device: u8, lba: u32) bool {
     if (device > 1 or lba >= 0x10000000) return false;
     out8(0x1f6, 0xe0 | (device << 4) | @as(u8, @truncate(lba >> 24)));
@@ -122,7 +135,11 @@ pub fn writeSector(device: u8, lba: u64, input: *const [512]u8) bool {
 pub fn flushCache(device: u8) bool {
     if (device == 2) return true;
     if (sata.present(device)) return sata.flushCache(device);
-    if (device > 1 or !waitNotBusy()) return false;
+    if (device > 1) return false;
+    out8(0x1f6, 0xe0 | (device << 4));
+    delay400ns();
+    if (!waitNotBusy()) return false;
     out8(0x1f7, 0xe7);
-    return waitNotBusy();
+    delay400ns();
+    return waitFlushComplete();
 }

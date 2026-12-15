@@ -2,6 +2,7 @@
 //! directories, and direct through double-indirect block addressing.
 const std = @import("std");
 const ata = @import("../drivers/ata.zig");
+const panic_handler = @import("../system/panic.zig");
 pub const Entry = struct { name: [255]u8 = @splat(0), name_len: u8 = 0, size: u64 = 0, first_cluster: u32 = 0, attributes: u8 = 0 };
 const Block = [4096]u8;
 var mounted = false;
@@ -12,6 +13,7 @@ var free_blocks: u32 = 0;
 var free_inodes: u32 = 0;
 var blocks_per_group: u32 = 0;
 var inodes_per_group: u32 = 0;
+var group_count: u32 = 0;
 var inode_size: u16 = 128;
 var block_bitmap: u32 = 0;
 var inode_bitmap: u32 = 0;
@@ -20,6 +22,24 @@ var block_size: u32 = 1024;
 var partition_lba: u32 = 0;
 var first_data_block: u32 = 1;
 var has_filetype = false;
+var is_ext3 = false;
+var journal_inode_number: u32 = 0;
+var journal_first: u32 = 0;
+var journal_maxlen: u32 = 0;
+var journal_sequence: u32 = 1;
+var journal_uuid: [16]u8 = @splat(0);
+var tx_depth: u32 = 0;
+var tx_failed = false;
+var tx_count: usize = 0;
+const max_tx_blocks = 64;
+var tx_blocks: [max_tx_blocks]u32 = undefined;
+var tx_images: [max_tx_blocks]Block = undefined;
+const JournalImage = struct { target: u32, sequence: u32, data: Block };
+const max_replay_images = 256;
+var replay_images: [max_replay_images]JournalImage = undefined;
+const Revoke = struct { target: u32, sequence: u32 };
+var revokes: [2048]Revoke = undefined;
+var revoke_count: usize = 0;
 pub var last_write_error: u8 = 0;
 pub var last_write_block: u32 = 0;
 
@@ -27,14 +47,31 @@ fn get16(b: []const u8, o: usize) u16 { return @as(u16,b[o]) | (@as(u16,b[o+1])<
 fn get32(b: []const u8, o: usize) u32 { return @as(u32,b[o]) | (@as(u32,b[o+1])<<8) | (@as(u32,b[o+2])<<16) | (@as(u32,b[o+3])<<24); }
 fn put16(b: []u8, o: usize, v: u16) void { b[o]=@truncate(v); b[o+1]=@truncate(v>>8); }
 fn put32(b: []u8, o: usize, v: u32) void { b[o]=@truncate(v); b[o+1]=@truncate(v>>8); b[o+2]=@truncate(v>>16); b[o+3]=@truncate(v>>24); }
-fn adjustGroupCounts(block_delta: i32, inode_delta: i32) void {
-    const gd_block: u32 = if (block_size == 1024) 2 else 1;
-    var gd: Block = undefined; if (!readBlock(gd_block, &gd)) return;
-    put16(&gd, 12, @intCast(@as(i32, get16(&gd, 12)) + block_delta));
-    put16(&gd, 14, @intCast(@as(i32, get16(&gd, 14)) + inode_delta));
-    _ = writeBlock(gd_block, &gd);
+fn getBe16(b: []const u8, o: usize) u16 { return (@as(u16,b[o])<<8)|b[o+1]; }
+fn getBe32(b: []const u8, o: usize) u32 { return (@as(u32,b[o])<<24)|(@as(u32,b[o+1])<<16)|(@as(u32,b[o+2])<<8)|b[o+3]; }
+fn putBe16(b: []u8, o: usize, v: u16) void { b[o]=@truncate(v>>8); b[o+1]=@truncate(v); }
+fn putBe32(b: []u8, o: usize, v: u32) void { b[o]=@truncate(v>>24); b[o+1]=@truncate(v>>16); b[o+2]=@truncate(v>>8); b[o+3]=@truncate(v); }
+fn descriptorStart() u32 { return if (block_size == 1024) 2 else 1; }
+fn groupDescriptor(group: u32, out: *[32]u8) bool {
+    if (group >= group_count) return false;
+    const byte_offset = group * 32;
+    var b: Block = undefined;
+    if (!readBlock(descriptorStart() + byte_offset / block_size, &b)) return false;
+    const off: usize = @intCast(byte_offset % block_size);
+    @memcpy(out, b[off..][0..32]);
+    return true;
 }
-fn readBlock(block: u32, out: *Block) bool {
+fn setGroupDescriptor(group: u32, desc: *const [32]u8) bool {
+    if (group >= group_count) return false;
+    const byte_offset = group * 32;
+    const gd_block = descriptorStart() + byte_offset / block_size;
+    var b: Block = undefined;
+    if (!readBlock(gd_block, &b)) return false;
+    const off: usize = @intCast(byte_offset % block_size);
+    @memcpy(b[off..][0..32], desc);
+    return writeBlock(gd_block, &b);
+}
+fn rawReadBlock(block: u32, out: *Block) bool {
     if (block >= blocks) return false;
     var sector: [512]u8 = undefined;
     var offset: usize = 0;
@@ -44,7 +81,7 @@ fn readBlock(block: u32, out: *Block) bool {
     }
     return true;
 }
-fn writeBlock(block: u32, data: *const Block) bool {
+fn rawWriteBlock(block: u32, data: *const Block) bool {
     if (block >= blocks) return false;
     var sector: [512]u8 = undefined;
     var offset: usize = 0;
@@ -54,10 +91,32 @@ fn writeBlock(block: u32, data: *const Block) bool {
     }
     return true;
 }
+fn readBlock(block: u32, out: *Block) bool {
+    if (is_ext3 and tx_depth != 0) for (0..tx_count) |i| {
+        if (tx_blocks[i] == block) { out.* = tx_images[i]; return true; }
+    };
+    return rawReadBlock(block, out);
+}
+fn writeBlock(block: u32, data: *const Block) bool {
+    if (is_ext3 and tx_depth != 0) {
+        for (0..tx_count) |i| if (tx_blocks[i] == block) { tx_images[i] = data.*; return true; };
+        if (tx_count == tx_blocks.len) { tx_failed = true; return false; }
+        tx_blocks[tx_count] = block;
+        tx_images[tx_count] = data.*;
+        tx_count += 1;
+        return true;
+    }
+    return rawWriteBlock(block, data);
+}
+fn writeFileDataBlock(block: u32, data: *const Block) bool { return rawWriteBlock(block, data); }
 pub fn isMounted() bool { return mounted; }
 pub fn mount() bool { for (0..3) |d| if (mountDevice(@intCast(d))) return true; return false; }
 pub fn mountDevice(d: u8) bool {
-    mounted=false; partition_lba=0; if (d>2) return false;
+    return mountDeviceMode(d, false);
+}
+pub fn mountExt3Device(d: u8) bool { return mountDeviceMode(d, true); }
+fn mountDeviceMode(d: u8, want_ext3: bool) bool {
+    mounted=false; is_ext3=false; partition_lba=0; if (d>2) return false;
     var first: [1024]u8 = undefined;
     if (!ata.readSector(d, 2, first[0..512]) or !ata.readSector(d, 3, first[512..1024])) return false;
     if (get16(&first, 56) != 0xef53) {
@@ -74,42 +133,75 @@ pub fn mountDevice(d: u8) bool {
         if (!found) return false;
     } else partition_lba = 0;
     const log = get32(&first, 24);
+    const has_journal = (get32(&first, 92) & 0x4) != 0;
+    if (want_ext3 != has_journal) return false;
+    const incompat_features = get32(&first, 96);
+    const supported_incompat: u32 = if (want_ext3) 0x6 else 0x2;
+    if ((incompat_features & ~supported_incompat) != 0) return false;
+    if (want_ext3 and get32(&first, 228) != 0) return false; // external journal device is not attached by this driver
     if (log > 2) return false;
     block_size = @as(u32, 1024) << @intCast(log);
     blocks = get32(&first, 4); inodes = get32(&first, 0); free_blocks = get32(&first, 12); free_inodes = get32(&first, 16); first_data_block = get32(&first, 20);
     has_filetype = (get32(&first, 96) & 2) != 0;
     blocks_per_group = get32(&first, 32); inodes_per_group = get32(&first, 40); inode_size = if (get16(&first, 88) >= 128) get16(&first, 88) else 128;
     if (blocks < 32 or blocks_per_group == 0 or inodes_per_group == 0 or inode_size > 256 or blocks_per_group > block_size * 8) return false;
-    device = d; mounted = true;
+    const block_groups = (blocks - first_data_block + blocks_per_group - 1) / blocks_per_group;
+    const inode_groups = (inodes + inodes_per_group - 1) / inodes_per_group;
+    group_count = @max(block_groups, inode_groups);
+    device = d; mounted = true; is_ext3 = want_ext3;
+    journal_inode_number = get32(&first, 224);
     var gd: Block = undefined;
-    const gd_block: u32 = if (block_size == 1024) 2 else 1;
-    if (!readBlock(gd_block, &gd)) { mounted = false; return false; }
+    if (!readBlock(descriptorStart(), &gd)) { mounted = false; return false; }
     block_bitmap = get32(&gd, 0); inode_bitmap = get32(&gd, 4); inode_table = get32(&gd, 8);
+    if (is_ext3 and !initializeJournal()) { mounted = false; is_ext3 = false; return false; }
     return true;
 }
 pub fn rootCluster() u32 { return 2; }
 fn inode(inum: u32, out: *[256]u8) bool {
     if (!mounted or inum==0 or inum>inodes) return false;
     const group=(inum-1)/inodes_per_group; const idx=(inum-1)%inodes_per_group;
-    if (group!=0) return false;
-    var b: Block=undefined; if (!readBlock(inode_table+(idx*@as(u32,inode_size))/block_size,&b)) return false;
+    var gd: [32]u8 = undefined; if (!groupDescriptor(group, &gd)) return false;
+    const table = get32(&gd, 8);
+    var b: Block=undefined; if (!readBlock(table+(idx*@as(u32,inode_size))/block_size,&b)) return false;
     const off: usize=@intCast((idx*@as(u32,inode_size))%block_size);
     @memset(out,0); @memcpy(out[0..inode_size],b[off..][0..inode_size]); return true;
 }
 fn saveInode(inum:u32, data:*const [256]u8) bool {
-    if (!mounted or inum==0 or (inum-1)/inodes_per_group!=0) return false;
-    const idx=(inum-1)%inodes_per_group; var b:Block=undefined;
-    if (!readBlock(inode_table+(idx*@as(u32,inode_size))/block_size,&b)) return false;
+    if (!mounted or inum==0 or inum>inodes) return false;
+    const group=(inum-1)/inodes_per_group; const idx=(inum-1)%inodes_per_group;
+    var gd: [32]u8 = undefined; if (!groupDescriptor(group, &gd)) return false;
+    const table = get32(&gd, 8); var b:Block=undefined;
+    if (!readBlock(table+(idx*@as(u32,inode_size))/block_size,&b)) return false;
     const off:usize=@intCast((idx*@as(u32,inode_size))%block_size); @memcpy(b[off..][0..inode_size],data[0..inode_size]);
-    return writeBlock(inode_table+(idx*@as(u32,inode_size))/block_size,&b);
+    return writeBlock(table+(idx*@as(u32,inode_size))/block_size,&b);
+}
+fn inodeFileSize(ino: *const [256]u8) u64 {
+    const low: u64 = get32(ino, 4);
+    const mode = get16(ino, 0) & 0xf000;
+    return if (mode == 0x8000) low | (@as(u64, get32(ino, 108)) << 32) else low;
 }
 fn dataBlock(ino:*const [256]u8, logical:u32) ?u32 {
     if (logical<12) { const n=get32(ino,40+@as(usize,logical)*4); return if(n==0)null else n; }
     const ptrs=block_size/4;
     if(logical<12+ptrs){const indirect=get32(ino,88);if(indirect==0)return null;var b:Block=undefined;if(!readBlock(indirect,&b))return null;const n=get32(&b,@as(usize,logical-12)*4);return if(n==0)null else n;}
-    if(logical>=12+ptrs+ptrs*ptrs)return null;
-    const double=get32(ino,92);if(double==0)return null;var first:Block=undefined;if(!readBlock(double,&first))return null;
-    const rel=logical-12-ptrs;const leaf=get32(&first,@as(usize,rel/ptrs)*4);if(leaf==0)return null;var second:Block=undefined;if(!readBlock(leaf,&second))return null;const n=get32(&second,@as(usize,rel%ptrs)*4);return if(n==0)null else n;
+    const double_end = 12 + ptrs + ptrs * ptrs;
+    if (logical < double_end) {
+        const double=get32(ino,92);if(double==0)return null;var first:Block=undefined;if(!readBlock(double,&first))return null;
+        const rel=logical-12-ptrs;const leaf=get32(&first,@as(usize,rel/ptrs)*4);if(leaf==0)return null;var second:Block=undefined;if(!readBlock(leaf,&second))return null;const n=get32(&second,@as(usize,rel%ptrs)*4);return if(n==0)null else n;
+    }
+    const triple_rel = logical - double_end;
+    const triple_capacity = ptrs * ptrs * ptrs;
+    if (triple_rel >= triple_capacity) return null;
+    const triple = get32(ino, 96); if (triple == 0) return null;
+    var top: Block = undefined; if (!readBlock(triple, &top)) return null;
+    const middle_index = triple_rel / (ptrs * ptrs);
+    const middle = get32(&top, @as(usize, middle_index) * 4); if (middle == 0) return null;
+    var mid: Block = undefined; if (!readBlock(middle, &mid)) return null;
+    const leaf_index = (triple_rel / ptrs) % ptrs;
+    const leaf = get32(&mid, @as(usize, leaf_index) * 4); if (leaf == 0) return null;
+    var leaves: Block = undefined; if (!readBlock(leaf, &leaves)) return null;
+    const n = get32(&leaves, @as(usize, triple_rel % ptrs) * 4);
+    return if (n == 0) null else n;
 }
 fn setDataBlock(ino: *[256]u8, logical: u32, value: u32) bool {
     if (logical < 12) { put32(ino, 40 + @as(usize, logical) * 4, value); return true; }
@@ -119,28 +211,313 @@ fn setDataBlock(ino: *[256]u8, logical: u32, value: u32) bool {
         if (table == 0) { table = allocBlock() orelse return false; put32(ino, 88, table); put32(ino, 28, get32(ino, 28) + block_size / 512); const zero: Block = @splat(0); if (!writeBlock(table, &zero)) return false; }
         var b: Block = undefined; if (!readBlock(table, &b)) return false; put32(&b, @as(usize, logical - 12) * 4, value); return writeBlock(table, &b);
     }
-    if (logical >= 12 + ptrs + ptrs * ptrs) return false;
-    var double = get32(ino, 92);
-    if (double == 0) { double = allocBlock() orelse return false; put32(ino, 92, double); put32(ino, 28, get32(ino, 28) + block_size / 512); const zero: Block = @splat(0); if (!writeBlock(double, &zero)) return false; }
-    var first: Block = undefined; if (!readBlock(double, &first)) return false;
-    const rel = logical - 12 - ptrs; const leaf_index = rel / ptrs;
-    var leaf = get32(&first, @as(usize, leaf_index) * 4);
-    if (leaf == 0) { leaf = allocBlock() orelse return false; put32(&first, @as(usize, leaf_index) * 4, leaf); if (!writeBlock(double, &first)) return false; put32(ino, 28, get32(ino, 28) + block_size / 512); const zero: Block = @splat(0); if (!writeBlock(leaf, &zero)) return false; }
-    var second: Block = undefined; if (!readBlock(leaf, &second)) return false; put32(&second, @as(usize, rel % ptrs) * 4, value); return writeBlock(leaf, &second);
+    const double_end = 12 + ptrs + ptrs * ptrs;
+    if (logical < double_end) {
+        var double = get32(ino, 92);
+        if (double == 0) { double = allocBlock() orelse return false; put32(ino, 92, double); put32(ino, 28, get32(ino, 28) + block_size / 512); const zero: Block = @splat(0); if (!writeBlock(double, &zero)) return false; }
+        var first: Block = undefined; if (!readBlock(double, &first)) return false;
+        const rel = logical - 12 - ptrs; const leaf_index = rel / ptrs;
+        var leaf = get32(&first, @as(usize, leaf_index) * 4);
+        if (leaf == 0) { leaf = allocBlock() orelse return false; put32(&first, @as(usize, leaf_index) * 4, leaf); if (!writeBlock(double, &first)) return false; put32(ino, 28, get32(ino, 28) + block_size / 512); const zero: Block = @splat(0); if (!writeBlock(leaf, &zero)) return false; }
+        var second: Block = undefined; if (!readBlock(leaf, &second)) return false; put32(&second, @as(usize, rel % ptrs) * 4, value); return writeBlock(leaf, &second);
+    }
+    const rel = logical - double_end;
+    if (rel >= ptrs * ptrs * ptrs) return false;
+    const zero: Block = @splat(0);
+    var triple = get32(ino, 96);
+    if (triple == 0) { triple = allocBlock() orelse return false; put32(ino, 96, triple); put32(ino, 28, get32(ino, 28) + block_size / 512); if (!writeBlock(triple, &zero)) return false; }
+    var top: Block = undefined; if (!readBlock(triple, &top)) return false;
+    const middle_index = rel / (ptrs * ptrs);
+    var middle = get32(&top, @as(usize, middle_index) * 4);
+    if (middle == 0) { middle = allocBlock() orelse return false; put32(&top, @as(usize, middle_index) * 4, middle); if (!writeBlock(triple, &top)) return false; put32(ino, 28, get32(ino, 28) + block_size / 512); if (!writeBlock(middle, &zero)) return false; }
+    var mid: Block = undefined; if (!readBlock(middle, &mid)) return false;
+    const leaf_index = (rel / ptrs) % ptrs;
+    var leaf = get32(&mid, @as(usize, leaf_index) * 4);
+    if (leaf == 0) { leaf = allocBlock() orelse return false; put32(&mid, @as(usize, leaf_index) * 4, leaf); if (!writeBlock(middle, &mid)) return false; put32(ino, 28, get32(ino, 28) + block_size / 512); if (!writeBlock(leaf, &zero)) return false; }
+    var leaves: Block = undefined; if (!readBlock(leaf, &leaves)) return false;
+    put32(&leaves, @as(usize, rel % ptrs) * 4, value);
+    return writeBlock(leaf, &leaves);
+}
+
+const jbd_magic: u32 = 0xc03b3998;
+const jbd_descriptor: u32 = 1;
+const jbd_commit: u32 = 2;
+const jbd_revoke: u32 = 5;
+const jbd_revoke_feature: u32 = 1;
+const jbd_tag_escape: u16 = 1;
+const jbd_tag_same_uuid: u16 = 2;
+const jbd_tag_deleted: u16 = 4;
+const jbd_tag_last: u16 = 8;
+fn journalNext(index: u32) u32 { return if (index + 1 >= journal_maxlen) journal_first else index + 1; }
+fn journalBlockAt(ino: *const [256]u8, index: u32) ?u32 { return dataBlock(ino, index); }
+fn journalRead(ino: *const [256]u8, index: u32, out: *Block) bool {
+    const home = journalBlockAt(ino, index) orelse return false;
+    return rawReadBlock(home, out);
+}
+fn journalWrite(ino: *const [256]u8, index: u32, data: *const Block) bool {
+    const home = journalBlockAt(ino, index) orelse return false;
+    return rawWriteBlock(home, data);
+}
+fn clearRecoveryFlag() bool {
+    const sb_block: u32 = if (block_size == 1024) 1 else 0;
+    const sb_off: usize = if (block_size == 1024) 0 else 1024;
+    var sb: Block = undefined;
+    if (!rawReadBlock(sb_block, &sb)) return false;
+    const incompat = get32(&sb, sb_off + 96) & ~@as(u32, 0x4);
+    put32(&sb, sb_off + 96, incompat);
+    return rawWriteBlock(sb_block, &sb) and ata.flushCache(device);
+}
+fn setRecoveryFlag() bool {
+    const sb_block: u32 = if (block_size == 1024) 1 else 0;
+    const sb_off: usize = if (block_size == 1024) 0 else 1024;
+    var sb: Block = undefined;
+    if (!rawReadBlock(sb_block, &sb)) return false;
+    put32(&sb, sb_off + 96, get32(&sb, sb_off + 96) | 0x4);
+    if (!rawWriteBlock(sb_block, &sb) or !ata.flushCache(device)) return false;
+    for (0..tx_count) |i| if (tx_blocks[i] == sb_block) put32(&tx_images[i], sb_off + 96, get32(&tx_images[i], sb_off + 96) | 0x4);
+    return true;
+}
+fn initializeJournal() bool {
+    if (journal_inode_number == 0) return false;
+    var journal_ino: [256]u8 = undefined;
+    if (!inode(journal_inode_number, &journal_ino)) return false;
+    var js: Block = undefined;
+    if (!journalRead(&journal_ino, 0, &js)) return false;
+    if (getBe32(&js, 0) != jbd_magic or (getBe32(&js, 4) != 3 and getBe32(&js, 4) != 4)) return false;
+    if (getBe32(&js, 12) != block_size) return false;
+    journal_maxlen = getBe32(&js, 16);
+    journal_first = getBe32(&js, 20);
+    journal_sequence = getBe32(&js, 24);
+    const log_start = getBe32(&js, 28);
+    const compat = getBe32(&js, 36);
+    const incompat = getBe32(&js, 40);
+    const ro_compat = getBe32(&js, 44);
+    if (journal_first < 1 or journal_maxlen <= journal_first + 2 or journal_maxlen > get32(&journal_ino, 4) / block_size or (incompat & ~@as(u32, jbd_revoke_feature)) != 0 or compat != 0 or ro_compat != 0) return false;
+    @memcpy(&journal_uuid, js[48..64]);
+    if (log_start != 0 and !replayJournal(&journal_ino, &js, log_start)) return false;
+    if (!clearRecoveryFlag()) return false;
+    return true;
+}
+fn addRevoke(target: u32, sequence: u32) void {
+    for (0..revoke_count) |i| if (revokes[i].target == target) {
+        if (sequence >= revokes[i].sequence) revokes[i].sequence = sequence;
+        return;
+    };
+    if (revoke_count < revokes.len) { revokes[revoke_count] = .{ .target = target, .sequence = sequence }; revoke_count += 1; }
+}
+fn wasRevoked(target: u32, sequence: u32) bool {
+    for (revokes[0..revoke_count]) |revoke| if (revoke.target == target and revoke.sequence >= sequence) return true;
+    return false;
+}
+fn saveReplayImage(target: u32, sequence: u32, data: *const Block) bool {
+    for (0..replay_count) |i| if (replay_images[i].target == target) { replay_images[i].data = data.*; replay_images[i].sequence = sequence; return true; };
+    if (replay_count == replay_images.len or target >= blocks) return false;
+    replay_images[replay_count] = .{ .target = target, .sequence = sequence, .data = data.* };
+    replay_count += 1;
+    return true;
+}
+var replay_count: usize = 0;
+fn replayJournal(ino: *const [256]u8, js: *Block, start: u32) bool {
+    if (start < journal_first or start >= journal_maxlen) return false;
+    revoke_count = 0;
+    var cursor = start;
+    var sequence = journal_sequence;
+    var transactions: u32 = 0;
+    while (transactions < journal_maxlen) : (transactions += 1) {
+        const transaction_start_count = replay_count;
+        var pending_revokes: [256]u32 = undefined;
+        var pending_revoke_count: usize = 0;
+        var committed = false;
+        var transaction_blocks: u32 = 0;
+        while (transaction_blocks < journal_maxlen) : (transaction_blocks += 1) {
+            var rec: Block = undefined;
+            if (!journalRead(ino, cursor, &rec)) return false;
+            if (getBe32(&rec, 0) != jbd_magic or getBe32(&rec, 8) != sequence) break;
+            const kind = getBe32(&rec, 4);
+            cursor = journalNext(cursor);
+            if (kind == jbd_descriptor) {
+                var off: usize = 12;
+                while (off + 8 <= block_size) {
+                    const target = getBe32(&rec, off);
+                    const flags = getBe16(&rec, off + 6);
+                    off += 8;
+                    if ((flags & jbd_tag_same_uuid) == 0) {
+                        if (off + journal_uuid.len > block_size or !std.mem.eql(u8, rec[off..][0..journal_uuid.len], &journal_uuid)) return false;
+                        off += journal_uuid.len;
+                    }
+                    if ((flags & jbd_tag_deleted) == 0) {
+                        var image: Block = undefined;
+                        if (!journalRead(ino, cursor, &image)) return false;
+                        cursor = journalNext(cursor);
+                        if ((flags & jbd_tag_escape) != 0) putBe32(&image, 0, jbd_magic);
+                        if (!saveReplayImage(target, sequence, &image)) return false;
+                    }
+                    if ((flags & jbd_tag_last) != 0) break;
+                }
+            } else if (kind == jbd_revoke) {
+                const used = getBe32(&rec, 12);
+                if (used < 16 or used > block_size or ((used - 16) & 3) != 0) return false;
+                var off: usize = 16;
+                while (off + 4 <= used) : (off += 4) {
+                    if (pending_revoke_count == pending_revokes.len) return false;
+                    pending_revokes[pending_revoke_count] = getBe32(&rec, off);
+                    pending_revoke_count += 1;
+                }
+            } else if (kind == jbd_commit) {
+                committed = true;
+                break;
+            } else return false;
+        }
+        if (!committed) { replay_count = transaction_start_count; break; }
+        for (pending_revokes[0..pending_revoke_count]) |target| addRevoke(target, sequence);
+        sequence +%= 1;
+    }
+    for (replay_images[0..replay_count]) |*image| if (!wasRevoked(image.target, image.sequence) and !rawWriteBlock(image.target, &image.data)) return false;
+    if (!ata.flushCache(device)) return false;
+    journal_sequence = sequence;
+    putBe32(js, 24, sequence);
+    putBe32(js, 28, 0);
+    if (!journalWrite(ino, 0, js) or !ata.flushCache(device)) return false;
+    return true;
+}
+fn beginTransaction() bool {
+    if (!is_ext3) return true;
+    if (tx_depth == 0) { tx_count = 0; tx_failed = false; }
+    tx_depth += 1;
+    return true;
+}
+fn rollbackTransaction() void {
+    tx_count = 0;
+    tx_failed = false;
+    const sb_block: u32 = if (block_size == 1024) 1 else 0;
+    const sb_off: usize = if (block_size == 1024) 0 else 1024;
+    var sb: Block = undefined;
+    if (rawReadBlock(sb_block, &sb)) { free_blocks = get32(&sb, sb_off + 12); free_inodes = get32(&sb, sb_off + 16); }
+    const gd_block: u32 = if (block_size == 1024) 2 else 1;
+    var gd: Block = undefined;
+    if (rawReadBlock(gd_block, &gd)) { block_bitmap = get32(&gd, 0); inode_bitmap = get32(&gd, 4); inode_table = get32(&gd, 8); }
+}
+fn commitTransaction() bool {
+    if (tx_count == 0) return true;
+    if (tx_count + 2 >= journal_maxlen - journal_first or tx_count > (block_size - 20) / 8) { last_write_error = 6; return false; }
+    var journal_ino: [256]u8 = undefined;
+    if (!ata.flushCache(device)) { last_write_error = 19; return false; }
+    if (!setRecoveryFlag()) { last_write_error = 20; return false; }
+    if (!inode(journal_inode_number, &journal_ino)) { last_write_error = 8; return false; }
+    var js: Block = undefined;
+    if (!journalRead(&journal_ino, 0, &js)) { last_write_error = 9; return false; }
+    const sequence = getBe32(&js, 24);
+    putBe32(&js, 28, journal_first);
+    if (!journalWrite(&journal_ino, 0, &js) or !ata.flushCache(device)) { last_write_error = 10; return false; }
+    var desc: Block = @splat(0);
+    putBe32(&desc, 0, jbd_magic); putBe32(&desc, 4, jbd_descriptor); putBe32(&desc, 8, sequence);
+    for (0..tx_count) |i| {
+        const off = 12 + i * 8;
+        putBe32(&desc, off, tx_blocks[i]);
+        const flags: u16 = jbd_tag_same_uuid | if (i + 1 == tx_count) jbd_tag_last else 0;
+        putBe16(&desc, off + 6, flags);
+    }
+    var position = journal_first;
+    if (!journalWrite(&journal_ino, position, &desc)) { last_write_error = 11; return false; }
+    position = journalNext(position);
+    for (0..tx_count) |i| {
+        var image = tx_images[i];
+        if (getBe32(&image, 0) == jbd_magic) putBe32(&image, 0, 0);
+        if (!journalWrite(&journal_ino, position, &image)) { last_write_error = 12; return false; }
+        position = journalNext(position);
+    }
+    if (!ata.flushCache(device)) { last_write_error = 13; return false; }
+    var commit: Block = @splat(0);
+    putBe32(&commit, 0, jbd_magic); putBe32(&commit, 4, jbd_commit); putBe32(&commit, 8, sequence);
+    if (!journalWrite(&journal_ino, position, &commit) or !ata.flushCache(device)) { last_write_error = 14; return false; }
+    for (0..tx_count) |i| if (!rawWriteBlock(tx_blocks[i], &tx_images[i])) { last_write_error = 15; return false; };
+    if (!ata.flushCache(device)) { last_write_error = 16; return false; }
+    putBe32(&js, 24, sequence +% 1); putBe32(&js, 28, 0);
+    if (!journalWrite(&journal_ino, 0, &js) or !ata.flushCache(device)) { last_write_error = 17; return false; }
+    if (!clearRecoveryFlag()) { last_write_error = 18; return false; }
+    journal_sequence = sequence +% 1;
+    tx_count = 0;
+    return true;
+}
+fn endTransaction(success: bool) bool {
+    if (!is_ext3) return success;
+    if (!success) panic_handler.trace("ext3: metadata operation staging failed");
+    if (!success) tx_failed = true;
+    if (tx_depth == 0) return false;
+    tx_depth -= 1;
+    if (tx_depth != 0) return success and !tx_failed;
+    if (tx_failed) { rollbackTransaction(); return false; }
+    if (!commitTransaction()) { panic_handler.trace("ext3: journal commit failed"); rollbackTransaction(); return false; }
+    return true;
+}
+fn updateSuperCounters() bool {
+    const sb_block: u32 = if (block_size == 1024) 1 else 0;
+    const sb_off: usize = if (block_size == 1024) 0 else 1024;
+    var sb: Block = undefined;
+    if (!readBlock(sb_block, &sb)) return false;
+    put32(&sb, sb_off + 12, free_blocks);
+    put32(&sb, sb_off + 16, free_inodes);
+    return writeBlock(sb_block, &sb);
+}
+fn enableLargeFileFeature() bool {
+    const sb_block: u32 = if (block_size == 1024) 1 else 0;
+    const sb_off: usize = if (block_size == 1024) 0 else 1024;
+    var sb: Block = undefined;
+    if (!readBlock(sb_block, &sb)) return false;
+    const feature_offset = sb_off + 100;
+    const features = get32(&sb, feature_offset);
+    if ((features & 2) != 0) return true;
+    put32(&sb, feature_offset, features | 2);
+    return writeBlock(sb_block, &sb);
 }
 fn allocBlock() ?u32 {
-    if(free_blocks==0)return null; var map:Block=undefined; if(!readBlock(block_bitmap,&map))return null;
-    for(0..block_size*8) |bit| { const block=first_data_block+@as(u32,@intCast(bit)); if(block>=blocks)break; const m=@as(u8,1)<<@as(u3,@intCast(bit%8)); if((map[bit/8]&m)==0) {
-        map[bit/8]|=m; if(!writeBlock(block_bitmap,&map))return null; free_blocks-=1; adjustGroupCounts(-1, 0);
-        var sb:Block=undefined;const sb_block:u32=if(block_size==1024)1 else 0;const sb_off:usize=if(block_size==1024)0 else 1024;if(readBlock(sb_block,&sb)){put32(&sb,sb_off+12,free_blocks);_=writeBlock(sb_block,&sb);}return block;
-    }} return null;
+    if (free_blocks == 0) return null;
+    for (0..group_count) |group_idx| {
+        const group: u32 = @intCast(group_idx);
+        var gd: [32]u8 = undefined;
+        if (!groupDescriptor(group, &gd) or get16(&gd, 12) == 0) continue;
+        const bitmap_block = get32(&gd, 0);
+        var map: Block = undefined;
+        if (!readBlock(bitmap_block, &map)) return null;
+        const group_start = first_data_block + group * blocks_per_group;
+        if (group_start >= blocks) continue;
+        const group_blocks = @min(blocks - group_start, blocks_per_group);
+        for (0..group_blocks) |bit| {
+            const mask = @as(u8, 1) << @as(u3, @intCast(bit % 8));
+            if ((map[bit / 8] & mask) != 0) continue;
+            map[bit / 8] |= mask;
+            if (!writeBlock(bitmap_block, &map)) return null;
+            free_blocks -= 1;
+            put16(&gd, 12, get16(&gd, 12) - 1);
+            if (!setGroupDescriptor(group, &gd) or !updateSuperCounters()) return null;
+            return group_start + @as(u32, @intCast(bit));
+        }
+    }
+    return null;
 }
 fn allocInode() ?u32 {
-    if(free_inodes==0)return null; var map:Block=undefined; if(!readBlock(inode_bitmap,&map))return null;
-    for(0..block_size*8) |bit| { if(bit>=inodes)break; const m=@as(u8,1)<<@as(u3,@intCast(bit%8)); if((map[bit/8]&m)==0) {
-        map[bit/8]|=m; if(!writeBlock(inode_bitmap,&map))return null; free_inodes-=1; adjustGroupCounts(0, -1);
-        var sb:Block=undefined;const sb_block:u32=if(block_size==1024)1 else 0;const sb_off:usize=if(block_size==1024)0 else 1024;if(readBlock(sb_block,&sb)){put32(&sb,sb_off+16,free_inodes);_=writeBlock(sb_block,&sb);}return @intCast(bit+1);
-    }} return null;
+    if (free_inodes == 0) return null;
+    for (0..group_count) |group_idx| {
+        const group: u32 = @intCast(group_idx);
+        var gd: [32]u8 = undefined;
+        if (!groupDescriptor(group, &gd) or get16(&gd, 14) == 0) continue;
+        const bitmap_block = get32(&gd, 4);
+        var map: Block = undefined;
+        if (!readBlock(bitmap_block, &map)) return null;
+        if (group * inodes_per_group >= inodes) continue;
+        const group_inodes = @min(inodes - group * inodes_per_group, inodes_per_group);
+        for (0..group_inodes) |bit| {
+            const mask = @as(u8, 1) << @as(u3, @intCast(bit % 8));
+            if ((map[bit / 8] & mask) != 0) continue;
+            map[bit / 8] |= mask;
+            if (!writeBlock(bitmap_block, &map)) return null;
+            free_inodes -= 1;
+            put16(&gd, 14, get16(&gd, 14) - 1);
+            if (!setGroupDescriptor(group, &gd) or !updateSuperCounters()) return null;
+            return group * inodes_per_group + @as(u32, @intCast(bit)) + 1;
+        }
+    }
+    return null;
 }
 fn find(parent:u32,name:[]const u8) ?u32 {
     var ino:[256]u8=undefined; if(!inode(parent,&ino))return null; const size=get32(&ino,4); var pos:u32=0;
@@ -156,9 +533,9 @@ fn nameBytes(entry:*Entry, name:[]const u8) void { const n=@min(name.len,64); @m
 pub fn listDirectory(dir:u32,out:[]Entry)usize {
     var ino:[256]u8=undefined;if(!inode(dir,&ino))return 0;const size=get32(&ino,4);var pos:u32=0;var count:usize=0;
     while(pos<size and count<out.len){const blk=dataBlock(&ino,pos/block_size) orelse break;var b:Block=undefined;if(!readBlock(blk,&b))break;var off:usize=@intCast(pos%block_size);
-        while(off+8<=block_size and pos<size and count<out.len){const rec=get16(&b,off+4);const nl:u8=if(has_filetype)b[off+6] else @truncate(get16(&b,off+6));const typ:u8=if(has_filetype)b[off+7] else 0;if(rec<8 or off+rec>block_size) return count;
+        while(off+8<=block_size and pos<size and count<out.len){const rec=get16(&b,off+4);const nl:u8=if(has_filetype)b[off+6] else @truncate(get16(&b,off+6));if(rec<8 or off+rec>block_size) return count;
             if(get32(&b,off)!=0 and nl>0 and nl<=rec-8 and !(nl==1 and b[off+8]=='.') and !(nl==2 and b[off+8]=='.' and b[off+9]=='.')){
-                var child:[256]u8=undefined;const childno=get32(&b,off);if(inode(childno,&child)){out[count]=.{.first_cluster=childno,.size=get32(&child,4),.attributes=if(typ==2)0x10 else if(typ==7)0x10 else 0};nameBytes(&out[count],b[off+8..][0..nl]);count+=1;}}
+                var child:[256]u8=undefined;const childno=get32(&b,off);if(inode(childno,&child)){out[count]=.{.first_cluster=childno,.size=inodeFileSize(&child),.attributes=if((get16(&child,0)&0xf000)==0x4000)0x10 else 0};nameBytes(&out[count],b[off+8..][0..nl]);count+=1;}}
             off+=rec;pos+=rec;if(off==block_size)break;
         }
     } return count;
@@ -167,7 +544,9 @@ pub fn listRoot(out:[]Entry)usize{return listDirectory(2,out);}
 pub fn readFile(name:[]const u8,out:[]u8)?usize{return readFileAt(2,name,out);}
 pub fn readFileAt(dir:u32,name:[]const u8,out:[]u8)?usize {
     const ino_no=find(dir,name) orelse return null;var ino:[256]u8=undefined;if(!inode(ino_no,&ino))return null;
-    const size=get32(&ino,4);if(size>out.len)return null;var copied:usize=0;
+    const size64=inodeFileSize(&ino);if(size64>out.len)return null;const size:usize=@intCast(size64);
+    if ((get16(&ino, 0) & 0xf000) == 0xa000 and get32(&ino, 28) == 0 and size <= 60) { @memcpy(out[0..size], ino[40..][0..size]); return size; }
+    var copied:usize=0;
     while(copied<size){const blk=dataBlock(&ino,@intCast(copied/block_size)) orelse return null;var b:Block=undefined;if(!readBlock(blk,&b))return null;const n=@min(block_size,size-copied);@memcpy(out[copied..][0..n],b[0..n]);copied+=n;}return size;
 }
 fn abortWrite(inum: u32, ino: *[256]u8, is_new: bool) bool {
@@ -180,6 +559,10 @@ fn abortWrite(inum: u32, ino: *[256]u8, is_new: bool) bool {
 }
 fn appendEntry(parent:u32,name:[]const u8,child:u32,kind:u8)bool {
     if(name.len==0 or name.len>255 or find(parent,name)!=null)return false;var p:[256]u8=undefined;if(!inode(parent,&p))return false;
+    // Indexed ext3 directories store valid linear-directory blocks alongside
+    // their htree index blocks. Clearing the index flag makes all blocks
+    // available to the generic linear reader and writer without losing names.
+    if ((get32(&p, 32) & 0x1000) != 0) { put32(&p, 32, get32(&p, 32) & ~@as(u32, 0x1000)); if (!saveInode(parent, &p)) return false; }
     const need:usize=(8+name.len+3)&~@as(usize,3);const size=get32(&p,4);var pos:u32=0;
     while(pos<size){const bi=pos/block_size;const blk=dataBlock(&p,bi) orelse break;var b:Block=undefined;if(!readBlock(blk,&b))return false;var off:usize=@intCast(pos%block_size);
         while(off+8<=block_size){const rec=get16(&b,off+4);if(rec<8 or off+rec>block_size)return false;const existing_need=(8+b[off+6]+3)&~@as(usize,3);
@@ -194,26 +577,44 @@ fn appendEntry(parent:u32,name:[]const u8,child:u32,kind:u8)bool {
     put32(&p,4,(bi+1)*block_size);put32(&p,28,get32(&p,28)+block_size/512);return saveInode(parent,&p);
 }
 pub fn writeFile(name:[]const u8,data:[]const u8)bool{return writeFileAt(2,name,data);}
-pub fn writeFileAt(dir:u32,name:[]const u8,data:[]const u8)bool {
+pub fn writeFileAt(dir: u32, name: []const u8, data: []const u8) bool {
+    if (!beginTransaction()) return false;
+    const result = writeFileAtImpl(dir, name, data);
+    return endTransaction(result);
+}
+fn writeFileAtImpl(dir:u32,name:[]const u8,data:[]const u8)bool {
     last_write_error = 0; last_write_block = 0;
     const ptrs=block_size/4;
-    const max_blocks: u64 = 12 + ptrs + @as(u64, ptrs) * ptrs;
+    const max_blocks: u64 = 12 + ptrs + @as(u64, ptrs) * ptrs + @as(u64, ptrs) * ptrs * ptrs;
     const max_bytes = max_blocks * block_size;
-    if(name.len==0 or name.len>255 or data.len>std.math.maxInt(u32) or data.len>max_bytes)return false;
+    if(name.len==0 or name.len>255 or @as(u64, data.len)>max_bytes)return false;
     const existing = find(dir, name);
     const no = existing orelse allocInode() orelse return false;
     var ino:[256]u8=undefined;
+    var old_inode: [256]u8 = undefined;
+    var preserve_old_data = false;
     if (existing == null) {
         @memset(&ino,0);put16(&ino,0,0x81a4);put16(&ino,26,1);
         if (!saveInode(no, &ino)) { last_write_error = 4; return abortWrite(no, &ino, true); }
     } else {
         if (!inode(no, &ino) or (get16(&ino, 0) & 0xf000) != 0x8000) { last_write_error = 4; return false; }
-        if (!releaseDataBlocks(&ino) or !saveInode(no, &ino)) { last_write_error = 4; return false; }
+        if (is_ext3) {
+            old_inode = ino;
+            @memset(ino[40..88], 0);
+            put32(&ino, 88, 0);
+            put32(&ino, 92, 0);
+            put32(&ino, 4, 0);
+            put32(&ino, 28, 0);
+            preserve_old_data = true;
+        } else if (!releaseDataBlocks(&ino) or !saveInode(no, &ino)) { last_write_error = 4; return false; }
     }
-    if(!inode(no,&ino))return false;const needed=(data.len+block_size-1)/block_size;if(needed>12+block_size/4+block_size/4*block_size/4)return abortWrite(no, &ino, existing == null);
+    if (existing == null or !is_ext3) { if(!inode(no,&ino))return false; }
+    const needed=(data.len+block_size-1)/block_size;if(needed>12+block_size/4+block_size/4*block_size/4+block_size/4*block_size/4*block_size/4)return abortWrite(no, &ino, existing == null);
     for(0..needed)|i|{const logical:u32=@intCast(i);const prior=dataBlock(&ino,logical);const blk=prior orelse allocBlock() orelse { last_write_error=1;last_write_block=logical;return abortWrite(no, &ino, existing == null); };if(prior==null and !setDataBlock(&ino,logical,blk)){last_write_error=2;last_write_block=logical;_=freeBlock(blk);return abortWrite(no, &ino, existing == null);}
-        var b:Block=@splat(0);const start=i*block_size;const n=@min(block_size,data.len-start);@memcpy(b[0..n],data[start..][0..n]);if(!writeBlock(blk,&b)){last_write_error=3;last_write_block=logical;return abortWrite(no, &ino, existing == null);}}
-    put32(&ino,4,@intCast(data.len));put32(&ino,28,get32(&ino,28)+@as(u32,@intCast(needed*(block_size/512))));
+        var b:Block=@splat(0);const start=i*block_size;const n=@min(block_size,data.len-start);@memcpy(b[0..n],data[start..][0..n]);if(!writeFileDataBlock(blk,&b)){last_write_error=3;last_write_block=logical;return abortWrite(no, &ino, existing == null);}}
+    put32(&ino,4,@truncate(data.len));put32(&ino,108,@truncate(@as(u64, data.len)>>32));put32(&ino,28,get32(&ino,28)+@as(u32,@intCast(needed*(block_size/512))));
+    if (preserve_old_data) { var old_copy = old_inode; if (!releaseDataBlocks(&old_copy)) { last_write_error = 1; return abortWrite(no, &ino, false); } }
+    if (@as(u64, data.len) > 0x7fffffff and !enableLargeFileFeature()) { last_write_error = 4; return abortWrite(no, &ino, existing == null); }
     if (!saveInode(no, &ino)) { last_write_error=4;return abortWrite(no, &ino, existing == null); }
     if (existing == null and !appendEntry(dir, name, no, 1)) {
         last_write_error = 5;
@@ -222,7 +623,12 @@ pub fn writeFileAt(dir:u32,name:[]const u8,data:[]const u8)bool {
     _ = ata.flushCache(device);
     return true;
 }
-pub fn makeDirectory(parent:u32,name:[]const u8)bool {
+pub fn makeDirectory(parent: u32, name: []const u8) bool {
+    if (!beginTransaction()) return false;
+    const result = makeDirectoryImpl(parent, name);
+    return endTransaction(result);
+}
+fn makeDirectoryImpl(parent:u32,name:[]const u8)bool {
     if(name.len==0 or name.len>255 or find(parent,name)!=null)return false;const n=allocInode() orelse return false;const blk=allocBlock() orelse return false;
     var ino:[256]u8=@splat(0);put16(&ino,0,0x41ed);put32(&ino,4,block_size);put32(&ino,28,block_size/512);put32(&ino,40,blk);put16(&ino,26,2);if(!saveInode(n,&ino))return false;
     var b:Block=@splat(0);put32(&b,0,n);put16(&b,4,12);b[6]=1;b[7]=2;b[8]='.';put32(&b,12,parent);put16(&b,16,@intCast(block_size-12));b[18]=2;b[19]=2;b[20]='.';b[21]='.';if(!writeBlock(blk,&b))return false;
@@ -236,28 +642,36 @@ pub fn deleteFile(name:[]const u8)bool{return deleteFileAt(2,name);}
 pub fn deleteFileAt(parent:u32,name:[]const u8)bool{return deleteEntryAt(parent,name);}
 fn freeBlock(block: u32) bool {
     if (block < first_data_block) return false;
-    const bit = block - first_data_block;
-    if (bit >= block_size * 8) return false;
-    var map: Block = undefined; if (!readBlock(block_bitmap, &map)) return false;
+    const group = (block - first_data_block) / blocks_per_group;
+    const bit = (block - first_data_block) % blocks_per_group;
+    var gd: [32]u8 = undefined; if (!groupDescriptor(group, &gd)) return false;
+    const bitmap_block = get32(&gd, 0);
+    var map: Block = undefined; if (!readBlock(bitmap_block, &map)) return false;
     const mask = @as(u8, 1) << @as(u3, @intCast(bit % 8));
     if ((map[bit / 8] & mask) == 0) return true;
-    map[bit / 8] &= ~mask; if (!writeBlock(block_bitmap, &map)) return false; free_blocks += 1; adjustGroupCounts(1, 0);
-    const sb_block: u32 = if (block_size == 1024) 1 else 0; const sb_off: usize = if (block_size == 1024) 0 else 1024;
-    var sb: Block = undefined; if (readBlock(sb_block, &sb)) { put32(&sb, sb_off + 12, free_blocks); _ = writeBlock(sb_block, &sb); }
-    return true;
+    map[bit / 8] &= ~mask;
+    if (!writeBlock(bitmap_block, &map)) return false;
+    free_blocks += 1;
+    put16(&gd, 12, get16(&gd, 12) + 1);
+    return setGroupDescriptor(group, &gd) and updateSuperCounters();
 }
 fn releaseInode(inum: u32, ino: *const [256]u8) bool {
     var copy = ino.*;
     if (!releaseDataBlocks(&copy)) return false;
     put16(&copy, 26, 0); put32(&copy, 20, 0);
     if (!saveInode(inum, &copy)) return false;
-    const bit = inum - 1; if (bit >= block_size * 8) return false;
-    var bitmap: Block = undefined; if (!readBlock(inode_bitmap, &bitmap)) return false;
-    bitmap[bit / 8] &= ~(@as(u8, 1) << @as(u3, @intCast(bit % 8)));
-    if (!writeBlock(inode_bitmap, &bitmap)) return false; free_inodes += 1; adjustGroupCounts(0, 1);
-    const sb_block: u32 = if (block_size == 1024) 1 else 0; const sb_off: usize = if (block_size == 1024) 0 else 1024;
-    var sb: Block = undefined; if (readBlock(sb_block, &sb)) { put32(&sb, sb_off + 16, free_inodes); _ = writeBlock(sb_block, &sb); }
-    return true;
+    const group = (inum - 1) / inodes_per_group;
+    const bit = (inum - 1) % inodes_per_group;
+    var gd: [32]u8 = undefined; if (!groupDescriptor(group, &gd)) return false;
+    const bitmap_block = get32(&gd, 4);
+    var bitmap: Block = undefined; if (!readBlock(bitmap_block, &bitmap)) return false;
+    const mask = @as(u8, 1) << @as(u3, @intCast(bit % 8));
+    if ((bitmap[bit / 8] & mask) == 0) return true;
+    bitmap[bit / 8] &= ~mask;
+    if (!writeBlock(bitmap_block, &bitmap)) return false;
+    free_inodes += 1;
+    put16(&gd, 14, get16(&gd, 14) + 1);
+    return setGroupDescriptor(group, &gd) and updateSuperCounters();
 }
 fn releaseDataBlocks(ino: *[256]u8) bool {
     for (0..12) |index| { const block = get32(ino, 40 + index * 4); if (block != 0 and !freeBlock(block)) return false; put32(ino, 40 + index * 4, 0); }
@@ -280,6 +694,28 @@ fn releaseDataBlocks(ino: *[256]u8) bool {
         }
         if (!freeBlock(double)) return false; put32(ino, 92, 0);
     }
+    const triple = get32(ino, 96);
+    if (triple != 0) {
+        var top: Block = undefined; if (!readBlock(triple, &top)) return false;
+        for (0..block_size / 4) |top_index| {
+            const middle = get32(&top, top_index * 4);
+            if (middle == 0) continue;
+            var mid: Block = undefined; if (!readBlock(middle, &mid)) return false;
+            for (0..block_size / 4) |mid_index| {
+                const leaf = get32(&mid, mid_index * 4);
+                if (leaf == 0) continue;
+                var leaves: Block = undefined; if (!readBlock(leaf, &leaves)) return false;
+                for (0..block_size / 4) |data_index| {
+                    const block = get32(&leaves, data_index * 4);
+                    if (block != 0 and !freeBlock(block)) return false;
+                }
+                if (!freeBlock(leaf)) return false;
+            }
+            if (!freeBlock(middle)) return false;
+        }
+        if (!freeBlock(triple)) return false;
+        put32(ino, 96, 0);
+    }
     put32(ino, 4, 0); put32(ino, 28, 0);
     return true;
 }
@@ -298,14 +734,34 @@ fn unlinkDirectoryReference(parent: u32, name: []const u8, expected_inode: u32) 
     }
     return false;
 }
-pub fn deleteEntryAt(parent:u32,name:[]const u8)bool {
-    const no=find(parent,name) orelse return false;var target:[256]u8=undefined;if(!inode(no,&target))return false;
+pub fn deleteEntryAt(parent: u32, name: []const u8) bool {
+    const no = find(parent, name) orelse return false;
+    var target: [256]u8 = undefined;
+    if (!inode(no, &target)) return false;
     if ((get16(&target, 0) & 0xf000) == 0x4000) {
-        var children: [64]Entry = @splat(.{}); const child_count = listDirectory(no, &children);
-        for (children[0..child_count]) |child| if (!deleteEntryAt(no, child.name[0..child.name_len])) return false;
+        // Commit child removals independently so a directory with many files
+        // never exceeds the bounded JBD transaction cache.
+        while (true) {
+            var children: [1]Entry = @splat(.{});
+            if (listDirectory(no, &children) == 0) break;
+            if (!deleteEntryAt(no, children[0].name[0..children[0].name_len])) return false;
+        }
     }
+    if (!beginTransaction()) return false;
+    const result = deleteEntryAtImpl(parent, name);
+    return endTransaction(result);
+}
+fn deleteEntryAtImpl(parent:u32,name:[]const u8)bool {
+    const no=find(parent,name) orelse return false;var target:[256]u8=undefined;if(!inode(no,&target))return false;
     if (!unlinkDirectoryReference(parent, name, no)) return false;
-    if ((get16(&target, 0) & 0xf000) == 0x4000) {
+    const is_directory = (get16(&target, 0) & 0xf000) == 0x4000;
+    if (!is_directory and get16(&target, 26) > 1) {
+        put16(&target, 26, get16(&target, 26) - 1);
+        if (!saveInode(no, &target)) return false;
+        _ = ata.flushCache(device);
+        return true;
+    }
+    if (is_directory) {
         var p: [256]u8 = undefined;
         if (inode(parent, &p) and get16(&p, 26) > 0) { put16(&p, 26, get16(&p, 26) - 1); _ = saveInode(parent, &p); }
     }
@@ -313,4 +769,9 @@ pub fn deleteEntryAt(parent:u32,name:[]const u8)bool {
     _ = ata.flushCache(device);
     return released;
 }
-pub fn renameAt(parent:u32,old:[]const u8,new:[]const u8)bool {const no=find(parent,old) orelse return false;var ino:[256]u8=undefined;if(!inode(no,&ino))return false;const typ:u8=if((get16(&ino,0)&0xf000)==0x4000)2 else 1;if(!appendEntry(parent,new,no,typ))return false;const renamed=unlinkDirectoryReference(parent,old,no);_=ata.flushCache(device);return renamed;}
+pub fn renameAt(parent: u32, old: []const u8, new: []const u8) bool {
+    if (!beginTransaction()) return false;
+    const result = renameAtImpl(parent, old, new);
+    return endTransaction(result);
+}
+fn renameAtImpl(parent:u32,old:[]const u8,new:[]const u8)bool {const no=find(parent,old) orelse return false;var ino:[256]u8=undefined;if(!inode(no,&ino))return false;const typ:u8=if((get16(&ino,0)&0xf000)==0x4000)2 else 1;if(!appendEntry(parent,new,no,typ))return false;const renamed=unlinkDirectoryReference(parent,old,no);_=ata.flushCache(device);return renamed;}
