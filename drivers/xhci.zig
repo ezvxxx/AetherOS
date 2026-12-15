@@ -775,17 +775,28 @@ fn wmiCommand(command_id: u16, payload: []const u8, response: []u8, response_len
     const sent = radioInterruptTransfer(false, htc_tx_buffer[0..total_len]) orelse return false;
     if (sent != total_len) return false;
 
+    response_len_out.* = 0;
     var frame: [512]u8 = undefined;
-    const received = radioInterruptTransfer(true, &frame) orelse return false;
-    if (received < 12 or frame[0] != radio_control_ep) return false;
-    const frame_payload_len = readBe16(&frame, 2);
-    if (frame_payload_len < 4 or @as(usize, frame_payload_len) + 8 > received) return false;
-    if (readBe16(&frame, 8) != command_id or readBe16(&frame, 10) != radio_wmi_seq_no) return false;
-    const response_len = @as(usize, frame_payload_len) - 4;
-    if (response_len > response.len) return false;
-    @memcpy(response[0..response_len], frame[12 .. 12 + response_len]);
-    response_len_out.* = response_len;
-    return true;
+    var attempt: usize = 0;
+    while (attempt < 8) : (attempt += 1) {
+        const received = radioInterruptTransfer(true, &frame) orelse return false;
+        if (received < 12 or frame[0] != radio_control_ep) continue;
+        const frame_payload_len = readBe16(&frame, 2);
+        if (frame_payload_len < 4 or @as(usize, frame_payload_len) + 8 > received) continue;
+
+        const received_command = readBe16(&frame, 8);
+        // ath9k routes asynchronous WMI events (0x1xxx) separately from
+        // command replies, and drops replies from an older sequence number.
+        if ((received_command & 0x1000) != 0 or received_command != command_id or
+            readBe16(&frame, 10) != radio_wmi_seq_no) continue;
+
+        const body_len = @as(usize, frame_payload_len) - 4;
+        if (body_len > response.len) return false;
+        @memcpy(response[0..body_len], frame[12 .. 12 + body_len]);
+        response_len_out.* = body_len;
+        return true;
+    }
+    return false;
 }
 
 /// Read one 32-bit MAC register using AR_WMI_CMD_REG_READ.
