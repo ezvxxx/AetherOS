@@ -56,7 +56,7 @@ This uses OVMF UEFI firmware and the data images created by the build script:
 qemu-system-x86_64.exe -machine pc -cpu max -smp 4 -m 1024M `
   -drive if=pflash,format=raw,unit=0,readonly=on,file=build/uefi-code.fd `
   -drive if=pflash,format=raw,unit=1,file=build/uefi-vars.fd `
-  -vga none -device virtio-vga,xres=1920,yres=1080 `
+  -vga none -device VGA,edid=on,xres=1920,yres=1080 `
   -device qemu-xhci,id=xhci `
   -drive if=none,id=usbdata,file=build/aetheros-usb-data.img,format=raw `
   -device usb-storage,bus=xhci.0,drive=usbdata `
@@ -65,11 +65,11 @@ qemu-system-x86_64.exe -machine pc -cpu max -smp 4 -m 1024M `
   -cdrom build/aetheros.iso -boot order=d
 ```
 
-The QEMU command enables four CPUs and the VirtIO GPU 2D driver. Secondary CPUs
+The QEMU command requests a 1920×1080 EDID mode from the standard VGA device. Secondary CPUs
 perform parallel framebuffer copies and sleep between jobs. The desktop still
 rasterizes on the CPU; 3D/virgl acceleration and multicore user-process scheduling
 are not implemented. Use `-smp 1` for a single CPU, or replace the two graphics
-options with `-device VGA,edid=on,xres=1920,yres=1080` for GOP/VESA output.
+device can be replaced with `-device virtio-vga,xres=1920,yres=1080` to use VirtIO GPU output; its firmware GOP may expose fewer display modes.
 
 ## Write a small app
 

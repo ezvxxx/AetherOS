@@ -7,7 +7,7 @@ scheduler and UI rasterizer continue to run on the boot CPU.
 
 ## Graphics
 
-Use `-vga none -device virtio-vga,xres=1920,yres=1080` with QEMU. The driver
+For the most reliable UEFI 1920×1080 mode, use `-vga none -device VGA,edid=on,xres=1920,yres=1080`. The VirtIO GPU's firmware GOP may expose fewer modes; use `-vga none -device virtio-vga,xres=1920,yres=1080` when VirtIO scanout is preferred. The driver
 negotiates VIRTIO_F_VERSION_1, configures a split control virtqueue, creates a
 2D resource, attaches guest backing memory, selects an enabled scanout, and
 submits fenced transfer/flush commands. Partial desktop and cursor updates send
