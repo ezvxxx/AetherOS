@@ -1572,6 +1572,13 @@ pub fn handleMousePress(x: u64, y: u64) void {
         if (x >= s.fb.width / 2 -| 110 and x < s.fb.width / 2 + 110 and y >= avatar_y -| 12 and y < avatar_y + 125) unlockScreen();
         return;
     }
+    if (zip_tool.passwordPromptActive()) {
+        const dialog_x = s.fb.width / 2 -| 160;
+        if (y >= 146 and y < 174) {
+            if (x >= dialog_x + 170 and x < dialog_x + 308) zip_tool.submitPasswordPrompt() else if (x >= dialog_x + 12 and x < dialog_x + 154) zip_tool.cancelPasswordPrompt();
+        }
+        return;
+    }
     if (properties_open) {
         properties_open = false;
         properties_entry = null;
@@ -1950,6 +1957,10 @@ pub fn handleMousePress(x: u64, y: u64) void {
             if (zip_tool.mode == .create) {
                 if (rel_y >= 66 and rel_y < 96 and rel_x >= 300 and rel_x < 420) {
                     _ = zip_tool.createSelected();
+                    return;
+                }
+                if (rel_y >= 66 and rel_y < 96 and rel_x >= 430 and rel_x < 570) {
+                    if (zip_tool.password_enabled) zip_tool.clearCreatePassword() else zip_tool.beginCreatePasswordPrompt();
                     return;
                 }
                 if (rel_y >= 66 and rel_y < 96 and rel_x < 92) {
@@ -2418,6 +2429,8 @@ pub fn drawWindow(index: usize) void {
                 font.drawTextCentered(win.x + 12, action_y, 72, 24, "Up", 1, text);
                 canvas.fillRect(win.x + 300, action_y, 112, 24, accent);
                 font.drawTextCentered(win.x + 300, action_y, 112, 24, "Create ZIP", 1, canvas.color(255, 255, 255));
+                canvas.fillRect(win.x + 430, action_y, 140, 24, if (s.dark_theme) canvas.color(43, 43, 45) else canvas.color(232, 232, 232));
+                font.drawTextCentered(win.x + 430, action_y, 140, 24, if (zip_tool.password_enabled) "AES-256: On" else "Set Password", 1, if (zip_tool.password_enabled) accent else text);
                 font.drawText(cx, win.y + 98, "Select files in this folder", 1, muted);
                 for (zip_tool.files[0..zip_tool.file_count], 0..) |item, i| {
                     const row_y = win.y + 120 + @as(u64, @intCast(i)) * 20 -| @as(u64, @intCast(s.scroll_offset));
@@ -2825,6 +2838,7 @@ fn drawDesktopMenu() void {
     }
     drawRenameDialog();
     drawPropertiesDialog();
+    drawZipPasswordDialog();
 }
 
 fn drawPropertiesDialog() void {
@@ -2842,6 +2856,26 @@ fn drawPropertiesDialog() void {
     font.drawText(x + 14, y + 62, if ((entry.attributes & 0x10) != 0) "Type: Folder" else "Type: File", 1, ink);
     if ((entry.attributes & 0x10) == 0) font.drawTextNumber(x + 14, y + 84, entry.size, " bytes", 0, ink);
     font.drawText(x + 14, y + 116, "Click to close", 1, canvas.color(128, 128, 128));
+}
+
+fn drawZipPasswordDialog() void {
+    if (!zip_tool.passwordPromptActive()) return;
+    const x = s.fb.width / 2 -| 160;
+    const y: u64 = 72;
+    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(252, 252, 252);
+    const edge = if (s.dark_theme) canvas.color(100, 100, 102) else canvas.color(190, 190, 190);
+    const ink = if (s.dark_theme) canvas.color(231, 231, 231) else canvas.color(36, 36, 36);
+    const muted = if (s.dark_theme) canvas.color(155, 155, 158) else canvas.color(100, 100, 100);
+    canvas.fillRoundedRect(x, y, 320, 108, 9, edge);
+    canvas.fillRoundedRect(x + 1, y + 1, 318, 106, 8, panel);
+    font.drawText(x + 12, y + 12, zip_tool.passwordPromptTitle(), 1, ink);
+    canvas.fillRoundedRect(x + 10, y + 36, 300, 28, 5, if (s.dark_theme) canvas.color(16, 16, 16) else canvas.color(255, 255, 255));
+    const star_count = @min(zip_tool.passwordPromptLength(), 40);
+    for (0..star_count) |i| font.drawText(x + 18 + @as(u64, @intCast(i)) * 6, y + 46, "*", 1, ink);
+    canvas.fillRect(x + 12, y + 76, 142, 22, if (s.dark_theme) canvas.color(43, 43, 45) else canvas.color(232, 232, 232));
+    font.drawTextCentered(x + 12, y + 76, 142, 22, "Cancel (Esc)", 1, muted);
+    canvas.fillRect(x + 170, y + 76, 138, 22, canvas.color(53, 112, 230));
+    font.drawTextCentered(x + 170, y + 76, 138, 22, "Continue (Enter)", 1, canvas.color(255, 255, 255));
 }
 
 fn drawRenameDialog() void {

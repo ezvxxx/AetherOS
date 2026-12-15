@@ -15,6 +15,7 @@ const game = @import("../ui/game.zig");
 const pci = @import("pci.zig");
 const search = @import("../apps/search.zig");
 const aetherlang = @import("../apps/aetherlang.zig");
+const zip_tool = @import("../apps/zip_tool.zig");
 const std = @import("std");
 
 pub var active_window_only_update = false;
@@ -845,6 +846,30 @@ pub fn pollKeyboard() bool {
             changed = true;
             active_window_only_update = true;
             continue;
+        }
+        if (zip_tool.passwordPromptActive() and !extended and !ctrl and !alt) {
+            if (code == 0x01) {
+                zip_tool.cancelPasswordPrompt();
+                changed = true;
+                continue;
+            }
+            if (code == 0x1c) {
+                zip_tool.submitPasswordPrompt();
+                changed = true;
+                continue;
+            }
+            if (code == 0x0e) {
+                zip_tool.backspacePassword();
+                changed = true;
+                continue;
+            }
+            const is_letter = (code >= 0x10 and code <= 0x19) or (code >= 0x1e and code <= 0x26) or (code >= 0x2c and code <= 0x32);
+            const ascii = keyAscii(code, if (is_letter) shift != s.keyboard_caps else shift, s.keyboard_num);
+            if (ascii != 0) {
+                zip_tool.appendPasswordCharacter(ascii);
+                changed = true;
+                continue;
+            }
         }
         if (!extended and code == 0x01) {
             if (desktop.shortcutRenameActive()) desktop.cancelShortcutRename() else if (s.start_menu_open) s.start_menu_open = false else if (terminal and s.terminal_selection != null) s.terminal_selection = null;
