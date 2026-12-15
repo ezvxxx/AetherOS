@@ -178,26 +178,90 @@ fn roundedInset(row: u64, radius: u64) u64 {
     return radius - extent;
 }
 
-/// Fill a rectangle with small, pixel-rounded corners using horizontal spans.
+fn blendComponent(source: u32, destination: u32, coverage: u8, size: u8, shift: u8) u32 {
+    if (size == 0) return 0;
+    const max_value: u32 = (@as(u32, 1) << @intCast(size)) - 1;
+    const src = (source >> @intCast(shift)) & max_value;
+    const dst = (destination >> @intCast(shift)) & max_value;
+    const value = (src * coverage + dst * (16 - coverage) + 8) / 16;
+    return value << @intCast(shift);
+}
+
+fn blendPixel(x: u64, y: u64, value: u32, coverage: u8) void {
+    if (coverage == 0 or x >= s.fb.width or y >= s.fb.height or !inClip(x, y)) return;
+    if (coverage >= 16) {
+        putPixel(x, y, value);
+        return;
+    }
+    const stride: usize = @intCast(s.fb.pitch / 4);
+    const index = @as(usize, @intCast(y)) * stride + @as(usize, @intCast(x));
+    const destination = s.pixels[index];
+    s.pixels[index] = blendComponent(value, destination, coverage, s.fb.red_mask_size, s.fb.red_mask_shift) |
+        blendComponent(value, destination, coverage, s.fb.green_mask_size, s.fb.green_mask_shift) |
+        blendComponent(value, destination, coverage, s.fb.blue_mask_size, s.fb.blue_mask_shift);
+}
+
+fn roundedCornerCoverage(column: u64, row: u64, radius: u64) u8 {
+    const sample_offsets = [_]i32{ 1, 3, 5, 7 };
+    const radius8: i64 = @intCast(radius * 8);
+    const radius_sq = radius8 * radius8;
+    var covered: u8 = 0;
+    for (sample_offsets) |oy| for (sample_offsets) |ox| {
+        const px: i64 = @intCast(column * 8 + @as(u64, @intCast(ox)));
+        const py: i64 = @intCast(row * 8 + @as(u64, @intCast(oy)));
+        const dx = radius8 - px;
+        const dy = radius8 - py;
+        if (dx * dx + dy * dy <= radius_sq) covered += 1;
+    };
+    return covered;
+}
+
+/// Fill a rounded rectangle with 4x supersampled corner coverage.
 pub fn fillRoundedRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32) void {
     if (w == 0 or h == 0) return;
     const r = @min(radius, @min(w / 2, h / 2));
+    if (r == 0) {
+        fillRect(x, y, w, h, value);
+        return;
+    }
     var row: u64 = 0;
     while (row < h) : (row += 1) {
-        const from_bottom = h - 1 - row;
-        const inset = @max(roundedInset(row, r), roundedInset(from_bottom, r));
-        if (w > inset * 2) fillRect(x + inset, y + row, w - inset * 2, 1, value);
+        if (row >= r and row < h -| r) {
+            fillRect(x, y + row, w, 1, value);
+            continue;
+        }
+        if (w > r * 2) fillRect(x + r, y + row, w - r * 2, 1, value);
+        const corner_row = if (row < r) row else h - 1 - row;
+        var column: u64 = 0;
+        while (column < r) : (column += 1) {
+            const coverage = roundedCornerCoverage(column, corner_row, r);
+            blendPixel(x + column, y + row, value, coverage);
+            blendPixel(x + w - 1 - column, y + row, value, coverage);
+        }
     }
 }
 
-/// Fill a title strip with rounded top corners and square bottom corners.
+/// Fill a title strip with antialiased top corners and square bottom corners.
 pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32) void {
     if (w == 0 or h == 0) return;
     const r = @min(radius, @min(w / 2, h));
+    if (r == 0) {
+        fillRect(x, y, w, h, value);
+        return;
+    }
     var row: u64 = 0;
     while (row < h) : (row += 1) {
-        const inset = roundedInset(row, r);
-        if (w > inset * 2) fillRect(x + inset, y + row, w - inset * 2, 1, value);
+        if (row >= r) {
+            fillRect(x, y + row, w, 1, value);
+            continue;
+        }
+        if (w > r * 2) fillRect(x + r, y + row, w - r * 2, 1, value);
+        var column: u64 = 0;
+        while (column < r) : (column += 1) {
+            const coverage = roundedCornerCoverage(column, row, r);
+            blendPixel(x + column, y + row, value, coverage);
+            blendPixel(x + w - 1 - column, y + row, value, coverage);
+        }
     }
 }
 
