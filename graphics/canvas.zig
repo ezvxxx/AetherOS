@@ -286,18 +286,21 @@ pub fn drawMouseCursor() void {
     }
 }
 
-const cursor_width: u64 = 19;
-const cursor_height: u64 = 20;
+const cursor_width: u64 = 24;
+const cursor_height: u64 = 26;
 const CursorPoint = [2]i16;
 // Cursor geometry is stored in 1/16-pixel coordinates, then rasterized with
 // 8x supersampling to keep the black outline and white interior smooth.
 const cursor_outline = [_]CursorPoint{
-    .{ 16, 0 }, .{ 16, 240 }, .{ 75, 182 }, .{ 141, 304 },
-    .{ 184, 287 }, .{ 125, 168 }, .{ 232, 166 },
+    .{ 17, 10 }, .{ 29, 8 }, .{ 328, 85 }, .{ 342, 93 },
+    .{ 346, 105 }, .{ 341, 117 }, .{ 328, 126 },
+    .{ 192, 177 }, .{ 180, 187 }, .{ 172, 201 },
+    .{ 117, 360 }, .{ 108, 374 }, .{ 95, 378 },
+    .{ 82, 373 }, .{ 74, 360 }, .{ 8, 35 }, .{ 9, 20 },
 };
 const cursor_fill = [_]CursorPoint{
-    .{ 32, 32 }, .{ 32, 202 }, .{ 74, 161 }, .{ 145, 279 },
-    .{ 167, 270 }, .{ 105, 147 }, .{ 201, 146 },
+    .{ 40, 40 }, .{ 302, 107 }, .{ 178, 153 },
+    .{ 159, 168 }, .{ 149, 188 }, .{ 98, 337 },
 };
 
 fn cursorPointInPolygon(polygon: []const CursorPoint, x: i64, y: i64) bool {
