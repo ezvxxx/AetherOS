@@ -331,8 +331,8 @@ fn drawSvgCursor() bool {
     return true;
 }
 
-const cursor_width: u64 = 40;
-const cursor_height: u64 = 40;
+const cursor_width: u64 = 34;
+const cursor_height: u64 = 34;
 const CursorPoint = [2]i16;
 // Cursor geometry is stored in 1/16-pixel coordinates, then rasterized with
 // 8x supersampling to keep the black outline and white interior smooth.
