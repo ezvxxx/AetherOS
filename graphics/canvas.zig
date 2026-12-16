@@ -266,35 +266,67 @@ pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u3
 }
 
 pub fn drawMouseCursor() void {
+    const outline = color(0, 0, 0);
     const fill = color(255, 255, 255);
-    for (cursor_shape, 0..) |row, y| {
-        for (row, 0..) |pixel, x| {
-            if (pixel != '.') putPixel(s.mouse_x +| x, s.mouse_y +| y, fill);
+    var y: u64 = 0;
+    while (y < cursor_height) : (y += 1) {
+        var x: u64 = 0;
+        while (x < cursor_width) : (x += 1) {
+            const outline_coverage = cursorPolygonCoverage(&cursor_outline, x, y);
+            if (outline_coverage != 0) blendPixel(s.mouse_x +| x, s.mouse_y +| y, outline, outline_coverage);
+        }
+    }
+    y = 0;
+    while (y < cursor_height) : (y += 1) {
+        var x: u64 = 0;
+        while (x < cursor_width) : (x += 1) {
+            const fill_coverage = cursorPolygonCoverage(&cursor_fill, x, y);
+            if (fill_coverage != 0) blendPixel(s.mouse_x +| x, s.mouse_y +| y, fill, fill_coverage);
         }
     }
 }
 
 const cursor_width: u64 = 19;
 const cursor_height: u64 = 20;
-const cursor_shape = [_][]const u8{
-    ".BB................",
-    "BBBB...............",
-    "BWWBBB.............",
-    "BWWWWBB............",
-    "BWWWWWBB...........",
-    "BWWWWWWBBB.........",
-    "BWWWWWWWWBB........",
-    "BWWWWWWWWWBB.......",
-    "BWWWWWWWWWWBB......",
-    "BWWWWWWWWWWWBBB....",
-    "BWWWWWWWWWWWWWBB...",
-    "BWWWWWWWWWWWWWWBB..",
-    "BWWWWWWWBBBBBBBBB..",
-    "BWWWWWBBB..........",
-    "BWWWWBB............",
-    "BWWWBB.............",
-    "BWWWB..............",
-    "BBWBB..............",
-    ".BBB...............",
-    ".BB................",
+const CursorPoint = [2]i16;
+// Cursor geometry is stored in 1/16-pixel coordinates, then rasterized with
+// 8x supersampling to keep the black outline and white interior smooth.
+const cursor_outline = [_]CursorPoint{
+    .{ 16, 0 }, .{ 16, 240 }, .{ 75, 182 }, .{ 141, 304 },
+    .{ 184, 287 }, .{ 125, 168 }, .{ 232, 166 },
 };
+const cursor_fill = [_]CursorPoint{
+    .{ 32, 32 }, .{ 32, 202 }, .{ 74, 161 }, .{ 145, 279 },
+    .{ 167, 270 }, .{ 105, 147 }, .{ 201, 146 },
+};
+
+fn cursorPointInPolygon(polygon: []const CursorPoint, x: i64, y: i64) bool {
+    var inside = false;
+    var previous = polygon.len - 1;
+    for (polygon, 0..) |point, current| {
+        const xi: i64 = point[0];
+        const yi: i64 = point[1];
+        const xj: i64 = polygon[previous][0];
+        const yj: i64 = polygon[previous][1];
+        if ((yi > y) != (yj > y)) {
+            const intersection = xi + @divTrunc((xj - xi) * (y - yi), yj - yi);
+            if (x < intersection) inside = !inside;
+        }
+        previous = current;
+    }
+    return inside;
+}
+
+fn cursorPolygonCoverage(polygon: []const CursorPoint, pixel_x: u64, pixel_y: u64) u8 {
+    var covered: u8 = 0;
+    var sample_y: i64 = 0;
+    while (sample_y < 8) : (sample_y += 1) {
+        var sample_x: i64 = 0;
+        while (sample_x < 8) : (sample_x += 1) {
+            const x = @as(i64, @intCast(pixel_x)) * 16 + sample_x * 2 + 1;
+            const y = @as(i64, @intCast(pixel_y)) * 16 + sample_y * 2 + 1;
+            if (cursorPointInPolygon(polygon, x, y)) covered += 1;
+        }
+    }
+    return covered;
+}
