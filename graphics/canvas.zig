@@ -266,8 +266,8 @@ pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u3
 }
 
 pub fn drawMouseCursor() void {
-    const outline = color(0, 0, 0);
-    const fill = color(255, 255, 255);
+    const outline = if (s.dark_theme) color(255, 255, 255) else color(0, 0, 0);
+    const fill = if (s.dark_theme) color(0, 0, 0) else color(255, 255, 255);
     var y: u64 = 0;
     while (y < cursor_height) : (y += 1) {
         var x: u64 = 0;
