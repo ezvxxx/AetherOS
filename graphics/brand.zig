@@ -9,16 +9,52 @@ var logo: ?media.Picture = null;
 var spinner_ticks: u8 = 0;
 var spinner_frame: usize = 0;
 
-const spinner_points = [_][2]i8{
-    .{ 0, -26 }, .{ 10, -24 },  .{ 18, -18 },  .{ 24, -10 },
-    .{ 26, 0 },  .{ 24, 10 },   .{ 18, 18 },   .{ 10, 24 },
-    .{ 0, 26 },  .{ -10, 24 },  .{ -18, 18 },  .{ -24, 10 },
-    .{ -26, 0 }, .{ -24, -10 }, .{ -18, -18 }, .{ -10, -24 },
+const SpinnerDirection = struct { x: i16, y: i16 };
+const spinner_directions = [_]SpinnerDirection{
+    .{ .x = 1024, .y = 0 }, .{ .x = 1019, .y = 100 }, .{ .x = 1004, .y = 200 }, .{ .x = 980, .y = 297 },
+    .{ .x = 946, .y = 392 }, .{ .x = 903, .y = 483 }, .{ .x = 851, .y = 569 }, .{ .x = 792, .y = 650 },
+    .{ .x = 724, .y = 724 }, .{ .x = 650, .y = 792 }, .{ .x = 569, .y = 851 }, .{ .x = 483, .y = 903 },
+    .{ .x = 392, .y = 946 }, .{ .x = 297, .y = 980 }, .{ .x = 200, .y = 1004 }, .{ .x = 100, .y = 1019 },
+    .{ .x = 0, .y = 1024 }, .{ .x = -100, .y = 1019 }, .{ .x = -200, .y = 1004 }, .{ .x = -297, .y = 980 },
+    .{ .x = -392, .y = 946 }, .{ .x = -483, .y = 903 }, .{ .x = -569, .y = 851 }, .{ .x = -650, .y = 792 },
+    .{ .x = -724, .y = 724 }, .{ .x = -792, .y = 650 }, .{ .x = -851, .y = 569 }, .{ .x = -903, .y = 483 },
+    .{ .x = -946, .y = 392 }, .{ .x = -980, .y = 297 }, .{ .x = -1004, .y = 200 }, .{ .x = -1019, .y = 100 },
+    .{ .x = -1024, .y = 0 }, .{ .x = -1019, .y = -100 }, .{ .x = -1004, .y = -200 }, .{ .x = -980, .y = -297 },
+    .{ .x = -946, .y = -392 }, .{ .x = -903, .y = -483 }, .{ .x = -851, .y = -569 }, .{ .x = -792, .y = -650 },
+    .{ .x = -724, .y = -724 }, .{ .x = -650, .y = -792 }, .{ .x = -569, .y = -851 }, .{ .x = -483, .y = -903 },
+    .{ .x = -392, .y = -946 }, .{ .x = -297, .y = -980 }, .{ .x = -200, .y = -1004 }, .{ .x = -100, .y = -1019 },
+    .{ .x = 0, .y = -1024 }, .{ .x = 100, .y = -1019 }, .{ .x = 200, .y = -1004 }, .{ .x = 297, .y = -980 },
+    .{ .x = 392, .y = -946 }, .{ .x = 483, .y = -903 }, .{ .x = 569, .y = -851 }, .{ .x = 650, .y = -792 },
+    .{ .x = 724, .y = -724 }, .{ .x = 792, .y = -650 }, .{ .x = 851, .y = -569 }, .{ .x = 903, .y = -483 },
+    .{ .x = 946, .y = -392 }, .{ .x = 980, .y = -297 }, .{ .x = 1004, .y = -200 }, .{ .x = 1019, .y = -100 },
 };
-const spinner_shades = [_]u8{ 255, 249, 237, 220, 198, 173, 148, 124, 103, 84, 68, 56, 48, 44, 42, 42 };
-const spinner_radius: i64 = 3;
+const spinner_arc_steps: usize = 18;
 
-fn dotCoverage(dx: i64, dy: i64) u8 {
+fn sampleOnSpinnerArc(x: i64, y: i64, phase: usize) bool {
+    const outer_radius: i64 = 23 * 8;
+    const inner_radius: i64 = 18 * 8;
+    const radius_sq = x * x + y * y;
+    const start = spinner_directions[phase % spinner_directions.len];
+    const end = spinner_directions[(phase + spinner_arc_steps) % spinner_directions.len];
+    const in_arc = radius_sq >= inner_radius * inner_radius and radius_sq <= outer_radius * outer_radius and
+        @as(i64, start.x) * y - @as(i64, start.y) * x >= 0 and
+        x * @as(i64, end.y) - y * @as(i64, end.x) >= 0;
+    if (in_arc) return true;
+
+    const cap_radius: i64 = 3 * 8;
+    const start_x = @divTrunc(@as(i64, start.x) * 160, 1024);
+    const start_y = @divTrunc(@as(i64, start.y) * 160, 1024);
+    const end_x = @divTrunc(@as(i64, end.x) * 160, 1024);
+    const end_y = @divTrunc(@as(i64, end.y) * 160, 1024);
+    const start_dx = x - start_x;
+    const start_dy = y - start_y;
+    const end_dx = x - end_x;
+    const end_dy = y - end_y;
+    return start_dx * start_dx + start_dy * start_dy <= cap_radius * cap_radius or
+        end_dx * end_dx + end_dy * end_dy <= cap_radius * cap_radius;
+}
+
+fn arcCoverage(dx: i64, dy: i64, phase: usize) u8 {
     var covered: u8 = 0;
     var sy: i64 = 0;
     while (sy < 8) : (sy += 1) {
@@ -26,7 +62,7 @@ fn dotCoverage(dx: i64, dy: i64) u8 {
         while (sx < 8) : (sx += 1) {
             const sample_x = dx * 8 + sx * 2 - 7;
             const sample_y = dy * 8 + sy * 2 - 7;
-            if (sample_x * sample_x + sample_y * sample_y <= spinner_radius * spinner_radius * 64) covered += 1;
+            if (sampleOnSpinnerArc(sample_x, sample_y, phase)) covered += 1;
         }
     }
     return covered;
@@ -83,25 +119,17 @@ pub fn drawLogo(x: u64, y: u64, size: u64) void {
 }
 
 fn drawSpinnerToBackbuffer(center_x: u64, center_y: u64, phase: usize) void {
-    for (spinner_points, 0..) |point, i| {
-        const px = @as(i64, @intCast(center_x)) + @as(i64, @intCast(point[0]));
-        const py = @as(i64, @intCast(center_y)) + @as(i64, @intCast(point[1]));
-        if (px < 0 or py < 0) continue;
-        const x: u64 = @intCast(px);
-        const y: u64 = @intCast(py);
-        const shade = spinner_shades[(i + spinner_points.len - phase % spinner_points.len) % spinner_points.len];
-        var dy: i64 = -4;
-        while (dy <= 4) : (dy += 1) {
-            var dx: i64 = -4;
-            while (dx <= 4) : (dx += 1) {
-                const coverage = dotCoverage(dx, dy);
-                if (coverage == 0) continue;
-                const pixel_x = @as(i64, @intCast(x)) + dx;
-                const pixel_y = @as(i64, @intCast(y)) + dy;
-                if (pixel_x < 0 or pixel_y < 0) continue;
-                const intensity: u8 = @intCast((@as(u16, shade) * coverage + 32) / 64);
-                canvas.putPixel(@intCast(pixel_x), @intCast(pixel_y), canvas.color(intensity, intensity, intensity));
-            }
+    var dy: i64 = -24;
+    while (dy <= 24) : (dy += 1) {
+        var dx: i64 = -24;
+        while (dx <= 24) : (dx += 1) {
+            const coverage = arcCoverage(dx, dy, phase);
+            if (coverage == 0) continue;
+            const pixel_x = @as(i64, @intCast(center_x)) + dx;
+            const pixel_y = @as(i64, @intCast(center_y)) + dy;
+            if (pixel_x < 0 or pixel_y < 0) continue;
+            const intensity: u8 = @intCast((@as(u16, 255) * coverage + 32) / 64);
+            canvas.putPixel(@intCast(pixel_x), @intCast(pixel_y), canvas.color(intensity, intensity, intensity));
         }
     }
 }
@@ -122,9 +150,9 @@ pub fn drawBootSplash() void {
 pub fn timerTick() void {
     if (!s.boot_splash_visible) return;
     spinner_ticks +%= 1;
-    if (spinner_ticks < 4) return;
+    if (spinner_ticks < 2) return;
     spinner_ticks = 0;
-    spinner_frame = (spinner_frame + 1) % spinner_points.len;
+    spinner_frame = (spinner_frame + 1) % spinner_directions.len;
     drawHardwareSpinner(spinner_frame);
 }
 
@@ -135,31 +163,24 @@ fn drawHardwareSpinner(phase: usize) void {
     const center_x = s.fb.width / 2;
     const center_y = s.fb.height / 2 +| 88;
     const background = canvas.color(0, 0, 0);
-    var row = center_y -| 35;
-    while (row < @min(center_y +| 36, s.fb.height)) : (row += 1) {
-        var column = center_x -| 35;
-        while (column < @min(center_x +| 36, s.fb.width)) : (column += 1) {
+    var row = center_y -| 25;
+    while (row < @min(center_y +| 26, s.fb.height)) : (row += 1) {
+        var column = center_x -| 25;
+        while (column < @min(center_x +| 26, s.fb.width)) : (column += 1) {
             pixels[@as(usize, @intCast(row)) * stride + @as(usize, @intCast(column))] = background;
         }
     }
-    for (spinner_points, 0..) |point, i| {
-        const px = @as(i64, @intCast(center_x)) + @as(i64, @intCast(point[0]));
-        const py = @as(i64, @intCast(center_y)) + @as(i64, @intCast(point[1]));
-        if (px < 2 or py < 2) continue;
-        const shade = spinner_shades[(i + spinner_points.len - phase % spinner_points.len) % spinner_points.len];
-        var dy: i64 = -4;
-        while (dy <= 4) : (dy += 1) {
-            var dx: i64 = -4;
-            while (dx <= 4) : (dx += 1) {
-                const coverage = dotCoverage(dx, dy);
-                if (coverage == 0) continue;
-                const dot_x = px + dx;
-                const dot_y = py + dy;
-                if (dot_x < 0 or dot_y < 0 or dot_x >= s.fb.width or dot_y >= s.fb.height) continue;
-                const intensity: u8 = @intCast((@as(u16, shade) * coverage + 32) / 64);
-                const dot = canvas.color(intensity, intensity, intensity);
-                pixels[@as(usize, @intCast(dot_y)) * stride + @as(usize, @intCast(dot_x))] = dot;
-            }
+    var dy: i64 = -24;
+    while (dy <= 24) : (dy += 1) {
+        var dx: i64 = -24;
+        while (dx <= 24) : (dx += 1) {
+            const coverage = arcCoverage(dx, dy, phase);
+            if (coverage == 0) continue;
+            const pixel_x = @as(i64, @intCast(center_x)) + dx;
+            const pixel_y = @as(i64, @intCast(center_y)) + dy;
+            if (pixel_x < 0 or pixel_y < 0 or pixel_x >= @as(i64, @intCast(s.fb.width)) or pixel_y >= @as(i64, @intCast(s.fb.height))) continue;
+            const intensity: u8 = @intCast((@as(u16, 255) * coverage + 32) / 64);
+            pixels[@as(usize, @intCast(pixel_y)) * stride + @as(usize, @intCast(pixel_x))] = canvas.color(intensity, intensity, intensity);
         }
     }
 }
