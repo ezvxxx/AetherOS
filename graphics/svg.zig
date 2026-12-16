@@ -366,6 +366,52 @@ fn renderPath(picture: media.Picture, d: []const u8, fill: u32, stroke: u32, str
         }
         const relative = command >= 'a' and command <= 'z';
         const upper = std.ascii.toUpper(command);
+        if (upper == 'C') {
+            const c1x = readPathNumber(d, &i) orelse break;
+            const c1y = readPathNumber(d, &i) orelse break;
+            const c2x = readPathNumber(d, &i) orelse break;
+            const c2y = readPathNumber(d, &i) orelse break;
+            const end_x = readPathNumber(d, &i) orelse break;
+            const end_y = readPathNumber(d, &i) orelse break;
+            const p0x = x;
+            const p0y = y;
+            const p1x = if (relative) x + c1x else c1x;
+            const p1y = if (relative) y + c1y else c1y;
+            const p2x = if (relative) x + c2x else c2x;
+            const p2y = if (relative) y + c2y else c2y;
+            const nx = if (relative) x + end_x else end_x;
+            const ny = if (relative) y + end_y else end_y;
+            for (1..13) |step| {
+                if (count == points.len) break;
+                const t = @as(f64, @floatFromInt(step)) / 12;
+                const u = 1 - t;
+                const sample_x = u * u * u * p0x + 3 * u * u * t * p1x + 3 * u * t * t * p2x + t * t * t * nx;
+                const sample_y = u * u * u * p0y + 3 * u * u * t * p1y + 3 * u * t * t * p2y + t * t * t * ny;
+                points[count] = pathPoint(sample_x, sample_y, vb_x, vb_y, sx, sy);
+                count += 1;
+            }
+            x = nx;
+            y = ny;
+            continue;
+        }
+        if (upper == 'A') {
+            // For tiny rounded joins, use the SVG arc's endpoint as a short
+            // line segment. The cursor asset's arcs are only about 1–3 units.
+            _ = readPathNumber(d, &i) orelse break; // radius x
+            _ = readPathNumber(d, &i) orelse break; // radius y
+            _ = readPathNumber(d, &i) orelse break; // rotation
+            _ = readPathNumber(d, &i) orelse break; // large-arc flag
+            _ = readPathNumber(d, &i) orelse break; // sweep flag
+            const end_x = readPathNumber(d, &i) orelse break;
+            const end_y = readPathNumber(d, &i) orelse break;
+            x = if (relative) x + end_x else end_x;
+            y = if (relative) y + end_y else end_y;
+            if (count < points.len) {
+                points[count] = pathPoint(x, y, vb_x, vb_y, sx, sy);
+                count += 1;
+            }
+            continue;
+        }
         if (upper == 'Q') {
             const cx = readPathNumber(d, &i) orelse break;
             const cy = readPathNumber(d, &i) orelse break;

@@ -2,6 +2,9 @@ const s = @import("../system/state.zig");
 const vm = @import("../memory/vm.zig");
 const smp = @import("../arch/smp.zig");
 const gpu = @import("../drivers/virtio_gpu.zig");
+const svg = @import("svg.zig");
+const media = @import("media.zig");
+var cursor_image: ?media.Picture = null;
 var cursor_drawn = false;
 var cursor_x: u64 = 0;
 var cursor_y: u64 = 0;
@@ -266,6 +269,7 @@ pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u3
 }
 
 pub fn drawMouseCursor() void {
+    if (drawSvgCursor()) return;
     const outline = if (s.dark_theme) color(255, 255, 255) else color(0, 0, 0);
     const fill = if (s.dark_theme) color(0, 0, 0) else color(255, 255, 255);
     var y: u64 = 0;
@@ -286,8 +290,44 @@ pub fn drawMouseCursor() void {
     }
 }
 
-const cursor_width: u64 = 24;
-const cursor_height: u64 = 26;
+fn drawSvgCursor() bool {
+    if (cursor_image == null) cursor_image = svg.rasterize(@embedFile("../assets/cursor.svg"));
+    const picture = cursor_image orelse return false;
+    const output_size: usize = @intCast(cursor_width);
+    if (picture.width < output_size * 4 or picture.height < output_size * 4) return false;
+    var y: usize = 0;
+    while (y < output_size) : (y += 1) {
+        var x: usize = 0;
+        while (x < output_size) : (x += 1) {
+            var alpha_sum: u32 = 0;
+            var red_sum: u32 = 0;
+            var green_sum: u32 = 0;
+            var blue_sum: u32 = 0;
+            for (0..4) |sy| for (0..4) |sx| {
+                const pixel = picture.pixels[(y * 4 + sy) * picture.width + x * 4 + sx];
+                const alpha = pixel & 0xff;
+                alpha_sum += alpha;
+                red_sum += ((pixel >> 24) & 0xff) * alpha;
+                green_sum += ((pixel >> 16) & 0xff) * alpha;
+                blue_sum += ((pixel >> 8) & 0xff) * alpha;
+            };
+            if (alpha_sum == 0) continue;
+            const sample_count: u32 = 16;
+            const alpha: u8 = @intCast((alpha_sum + sample_count / 2) / sample_count);
+            const red: u8 = @intCast(@min(255, (red_sum + alpha_sum / 2) / alpha_sum));
+            const green: u8 = @intCast(@min(255, (green_sum + alpha_sum / 2) / alpha_sum));
+            const blue: u8 = @intCast(@min(255, (blue_sum + alpha_sum / 2) / alpha_sum));
+            const invert: u8 = if (s.dark_theme) 0 else 255;
+            const cursor_color = color(red ^ invert, green ^ invert, blue ^ invert);
+            const coverage: u8 = @intCast((@as(u32, alpha) * 64 + 127) / 255);
+            blendPixel(s.mouse_x +| x, s.mouse_y +| y, cursor_color, coverage);
+        }
+    }
+    return true;
+}
+
+const cursor_width: u64 = 40;
+const cursor_height: u64 = 40;
 const CursorPoint = [2]i16;
 // Cursor geometry is stored in 1/16-pixel coordinates, then rasterized with
 // 8x supersampling to keep the black outline and white interior smooth.
