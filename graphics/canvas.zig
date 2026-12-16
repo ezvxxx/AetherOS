@@ -4,7 +4,8 @@ const smp = @import("../arch/smp.zig");
 const gpu = @import("../drivers/virtio_gpu.zig");
 const svg = @import("svg.zig");
 const media = @import("media.zig");
-var cursor_image: ?media.Picture = null;
+var cursor_dark_image: ?media.Picture = null;
+var cursor_light_image: ?media.Picture = null;
 var cursor_drawn = false;
 var cursor_x: u64 = 0;
 var cursor_y: u64 = 0;
@@ -291,8 +292,12 @@ pub fn drawMouseCursor() void {
 }
 
 fn drawSvgCursor() bool {
-    if (cursor_image == null) cursor_image = svg.rasterize(@embedFile("../assets/cursor.svg"));
-    const picture = cursor_image orelse return false;
+    if (s.dark_theme) {
+        if (cursor_dark_image == null) cursor_dark_image = svg.rasterize(@embedFile("../assets/cursor.svg"));
+    } else {
+        if (cursor_light_image == null) cursor_light_image = svg.rasterize(@embedFile("../assets/cursor-light.svg"));
+    }
+    const picture = (if (s.dark_theme) cursor_dark_image else cursor_light_image) orelse return false;
     const output_size: usize = @intCast(cursor_width);
     if (picture.width < output_size * 4 or picture.height < output_size * 4) return false;
     var y: usize = 0;
