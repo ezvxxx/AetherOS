@@ -10,11 +10,27 @@ var spinner_ticks: u8 = 0;
 var spinner_frame: usize = 0;
 
 const spinner_points = [_][2]i8{
-    .{ 0, -18 }, .{ 9, -16 }, .{ 16, -9 }, .{ 18, 0 },
-    .{ 16, 9 }, .{ 9, 16 }, .{ 0, 18 }, .{ -9, 16 },
-    .{ -16, 9 }, .{ -18, 0 }, .{ -16, -9 }, .{ -9, -16 },
+    .{ 0, -26 }, .{ 10, -24 },  .{ 18, -18 },  .{ 24, -10 },
+    .{ 26, 0 },  .{ 24, 10 },   .{ 18, 18 },   .{ 10, 24 },
+    .{ 0, 26 },  .{ -10, 24 },  .{ -18, 18 },  .{ -24, 10 },
+    .{ -26, 0 }, .{ -24, -10 }, .{ -18, -18 }, .{ -10, -24 },
 };
-const spinner_shades = [_]u8{ 255, 245, 225, 195, 160, 125, 95, 70, 52, 42, 38, 38 };
+const spinner_shades = [_]u8{ 255, 249, 237, 220, 198, 173, 148, 124, 103, 84, 68, 56, 48, 44, 42, 42 };
+const spinner_radius: i64 = 3;
+
+fn dotCoverage(dx: i64, dy: i64) u8 {
+    var covered: u8 = 0;
+    var sy: i64 = 0;
+    while (sy < 8) : (sy += 1) {
+        var sx: i64 = 0;
+        while (sx < 8) : (sx += 1) {
+            const sample_x = dx * 8 + sx * 2 - 7;
+            const sample_y = dy * 8 + sy * 2 - 7;
+            if (sample_x * sample_x + sample_y * sample_y <= spinner_radius * spinner_radius * 64) covered += 1;
+        }
+    }
+    return covered;
+}
 
 pub fn init() void {
     if (logo == null) logo = image.decode(logo_bytes);
@@ -74,19 +90,30 @@ fn drawSpinnerToBackbuffer(center_x: u64, center_y: u64, phase: usize) void {
         const x: u64 = @intCast(px);
         const y: u64 = @intCast(py);
         const shade = spinner_shades[(i + spinner_points.len - phase % spinner_points.len) % spinner_points.len];
-        const dot = canvas.color(shade, shade, shade);
-        canvas.fillRoundedRect(x -| 2, y -| 2, 5, 5, 2, dot);
+        var dy: i64 = -4;
+        while (dy <= 4) : (dy += 1) {
+            var dx: i64 = -4;
+            while (dx <= 4) : (dx += 1) {
+                const coverage = dotCoverage(dx, dy);
+                if (coverage == 0) continue;
+                const pixel_x = @as(i64, @intCast(x)) + dx;
+                const pixel_y = @as(i64, @intCast(y)) + dy;
+                if (pixel_x < 0 or pixel_y < 0) continue;
+                const intensity: u8 = @intCast((@as(u16, shade) * coverage + 32) / 64);
+                canvas.putPixel(@intCast(pixel_x), @intCast(pixel_y), canvas.color(intensity, intensity, intensity));
+            }
+        }
     }
 }
 
 pub fn drawBootSplash() void {
-    const background = canvas.color(16, 24, 32);
+    const background = canvas.color(0, 0, 0);
     canvas.fillRect(0, 0, s.fb.width, s.fb.height, background);
     const logo_size = @min(@as(u64, 160), @min(s.fb.width, s.fb.height) / 3);
     const center_x = s.fb.width / 2;
     const center_y = s.fb.height / 2;
     drawLogoForTheme(center_x -| logo_size / 2, center_y -| 126, logo_size, true);
-    drawSpinnerToBackbuffer(center_x, center_y +| 82, spinner_frame);
+    drawSpinnerToBackbuffer(center_x, center_y +| 88, spinner_frame);
     canvas.presentFrame();
 }
 
@@ -95,7 +122,7 @@ pub fn drawBootSplash() void {
 pub fn timerTick() void {
     if (!s.boot_splash_visible) return;
     spinner_ticks +%= 1;
-    if (spinner_ticks < 8) return;
+    if (spinner_ticks < 4) return;
     spinner_ticks = 0;
     spinner_frame = (spinner_frame + 1) % spinner_points.len;
     drawHardwareSpinner(spinner_frame);
@@ -106,12 +133,12 @@ fn drawHardwareSpinner(phase: usize) void {
     const pixels: [*]volatile u32 = @ptrCast(@alignCast(raw));
     const stride: usize = @intCast(s.fb.pitch / 4);
     const center_x = s.fb.width / 2;
-    const center_y = s.fb.height / 2 +| 82;
-    const background = canvas.color(16, 24, 32);
-    var row = center_y -| 25;
-    while (row < @min(center_y +| 26, s.fb.height)) : (row += 1) {
-        var column = center_x -| 25;
-        while (column < @min(center_x +| 26, s.fb.width)) : (column += 1) {
+    const center_y = s.fb.height / 2 +| 88;
+    const background = canvas.color(0, 0, 0);
+    var row = center_y -| 35;
+    while (row < @min(center_y +| 36, s.fb.height)) : (row += 1) {
+        var column = center_x -| 35;
+        while (column < @min(center_x +| 36, s.fb.width)) : (column += 1) {
             pixels[@as(usize, @intCast(row)) * stride + @as(usize, @intCast(column))] = background;
         }
     }
@@ -119,15 +146,19 @@ fn drawHardwareSpinner(phase: usize) void {
         const px = @as(i64, @intCast(center_x)) + @as(i64, @intCast(point[0]));
         const py = @as(i64, @intCast(center_y)) + @as(i64, @intCast(point[1]));
         if (px < 2 or py < 2) continue;
-        const x: u64 = @intCast(px);
-        const y: u64 = @intCast(py);
         const shade = spinner_shades[(i + spinner_points.len - phase % spinner_points.len) % spinner_points.len];
-        const dot = canvas.color(shade, shade, shade);
-        var dy: u64 = 0;
-        while (dy < 5 and y -| 2 + dy < s.fb.height) : (dy += 1) {
-            var dx: u64 = 0;
-            while (dx < 5 and x -| 2 + dx < s.fb.width) : (dx += 1) {
-                pixels[@as(usize, @intCast(y -| 2 + dy)) * stride + @as(usize, @intCast(x -| 2 + dx))] = dot;
+        var dy: i64 = -4;
+        while (dy <= 4) : (dy += 1) {
+            var dx: i64 = -4;
+            while (dx <= 4) : (dx += 1) {
+                const coverage = dotCoverage(dx, dy);
+                if (coverage == 0) continue;
+                const dot_x = px + dx;
+                const dot_y = py + dy;
+                if (dot_x < 0 or dot_y < 0 or dot_x >= s.fb.width or dot_y >= s.fb.height) continue;
+                const intensity: u8 = @intCast((@as(u16, shade) * coverage + 32) / 64);
+                const dot = canvas.color(intensity, intensity, intensity);
+                pixels[@as(usize, @intCast(dot_y)) * stride + @as(usize, @intCast(dot_x))] = dot;
             }
         }
     }
