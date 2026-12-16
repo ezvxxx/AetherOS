@@ -183,6 +183,16 @@ def compile_source(path):
         elif call == "themeOnClick" and len(args) == 2:
             instructions.append(bytes([22, args[0], int(args[1] == "dark")]))
             permissions |= 1 << 5
+        elif call == "wallpaperModeOnClick" and len(args) == 2:
+            if args[1] not in ("fill", "stretch"):
+                raise ValueError(f"invalid wallpaper mode in {path.name}")
+            instructions.append(bytes([37, args[0], int(args[1] == "stretch")]))
+            permissions |= 1 << 5
+        elif call == "desktopIconSizeOnClick" and len(args) == 2:
+            if args[1] not in (32, 44, 56):
+                raise ValueError(f"invalid desktop icon size in {path.name}")
+            instructions.append(bytes([38, args[0], args[1]]))
+            permissions |= 1 << 5
         elif call == "setOnClick" and len(args) == 3:
             if args[1] not in variables:
                 raise ValueError(f"unknown state variable in {path.name}: {args[1]}")

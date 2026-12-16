@@ -1,17 +1,41 @@
 app "Settings"
-version "1.2.0"
+version "1.3.0"
 icon 0x62666d
 permissions 0x20
-window 600 320
+window 600 440
+redraw on_event
 
 const ui = @import("ui");
 const gfx = @import("graphics");
 
-gfx.clear(0xf3f4f5);
-ui.label(24, 24, 0x202124, "Personalization");
-ui.roundedPanel(20, 58, 560, 238, 12, 0xffffff);
-ui.label(40, 78, 0x202124, "Appearance");
-ui.button(1, 40, 112, 250, 150, 0xe9eaec, "Light");
-ui.button(2, 310, 112, 250, 150, 0xe9eaec, "Dark");
+const ink: u32 = 0x202124;
+const surface: u32 = 0xffffff;
+const background: u32 = 0xf3f4f5;
+const control: u32 = 0xe9eaec;
+
+gfx.clear(background);
+ui.label(24, 24, ink, "Personalization");
+
+ui.roundedPanel(20, 56, 560, 112, 12, surface);
+ui.label(40, 76, ink, "Appearance");
+ui.button(1, 40, 104, 250, 44, control, "Light");
+ui.button(2, 310, 104, 250, 44, control, "Dark");
+
+ui.roundedPanel(20, 182, 560, 112, 12, surface);
+ui.label(40, 202, ink, "Wallpaper fit");
+ui.button(3, 40, 230, 250, 44, control, "Fill");
+ui.button(4, 310, 230, 250, 44, control, "Stretch");
+
+ui.roundedPanel(20, 308, 560, 104, 12, surface);
+ui.label(40, 326, ink, "Desktop icon size");
+ui.button(5, 40, 354, 160, 42, control, "Small");
+ui.button(6, 220, 354, 160, 42, control, "Default");
+ui.button(7, 400, 354, 160, 42, control, "Large");
+
 ui.themeOnClick(1, "light");
 ui.themeOnClick(2, "dark");
+ui.wallpaperModeOnClick(3, "fill");
+ui.wallpaperModeOnClick(4, "stretch");
+ui.desktopIconSizeOnClick(5, 32);
+ui.desktopIconSizeOnClick(6, 44);
+ui.desktopIconSizeOnClick(7, 56);

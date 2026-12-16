@@ -35,8 +35,6 @@ const desktop_origin_y: u64 = 32;
 const desktop_cell_width: u64 = 112;
 const desktop_cell_height: u64 = 96;
 const desktop_item_width: u64 = 96;
-const desktop_icon_size: u64 = 44;
-const desktop_label_y: u64 = 50;
 const DesktopMenu = enum { none, background, shortcut, desktop_file, explorer_entry, explorer_background, app_picker };
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
@@ -821,7 +819,7 @@ pub fn handleMouseMove(x: u64, y: u64) void {
         if (x > shortcut_press_x + 4 or shortcut_press_x > x + 4 or y > shortcut_press_y + 4 or shortcut_press_y > y + 4) shortcut_dragged = true;
         if (shortcut_dragged) {
             shortcuts[index].x = @min(x -| desktop_item_width / 2, s.fb.width -| desktop_item_width);
-            shortcuts[index].y = @min(y -| desktop_icon_size / 2, s.fb.height -| 132);
+            shortcuts[index].y = @min(y -| s.desktop_icon_size / 2, s.fb.height -| 132);
         }
     }
     if (dragging_file) |index| {
@@ -829,7 +827,7 @@ pub fn handleMouseMove(x: u64, y: u64) void {
         if (x > shortcut_press_x + 4 or shortcut_press_x > x + 4 or y > shortcut_press_y + 4 or shortcut_press_y > y + 4) shortcut_dragged = true;
         if (shortcut_dragged) {
             desktop_file_positions[index].x = @min(x -| desktop_item_width / 2, s.fb.width -| desktop_item_width);
-            desktop_file_positions[index].y = @min(y -| desktop_icon_size / 2, s.fb.height -| 132);
+            desktop_file_positions[index].y = @min(y -| s.desktop_icon_size / 2, s.fb.height -| 132);
         }
     }
 }
@@ -2884,22 +2882,22 @@ fn drawDesktopShortcuts() void {
         if (selected_shortcut != null and selected_shortcut.? == item_id) {
             canvas.fillRoundedRect(position.x -| 4, position.y -| 4, desktop_item_width + 8, 76, 7, if (s.dark_theme) canvas.color(46, 48, 52) else canvas.color(241, 242, 244));
         }
-        const icon_x = position.x + (desktop_item_width - desktop_icon_size) / 2;
-        canvas.fillRoundedRect(icon_x, position.y, desktop_icon_size, desktop_icon_size, 10, icon_bg);
+        const icon_x = position.x + (desktop_item_width - s.desktop_icon_size) / 2;
+        canvas.fillRoundedRect(icon_x, position.y, s.desktop_icon_size, s.desktop_icon_size, @min(@as(u64, 10), s.desktop_icon_size / 4), icon_bg);
         if ((entry.attributes & 0x10) != 0) {
-            font.drawTextCentered(icon_x, position.y, desktop_icon_size, desktop_icon_size, "DIR", 1, accent);
+            font.drawTextCentered(icon_x, position.y, s.desktop_icon_size, s.desktop_icon_size, "DIR", 1, accent);
         } else {
             var extension_start: usize = 0;
             for (title, 0..) |ch, i| if (ch == '.') {
                 extension_start = i + 1;
             };
             const extension = if (extension_start < title.len) title[extension_start..@min(title.len, extension_start + 3)] else title[0..@min(title.len, 3)];
-            font.drawTextCentered(icon_x, position.y, desktop_icon_size, desktop_icon_size, extension, 1, accent);
+            font.drawTextCentered(icon_x, position.y, s.desktop_icon_size, s.desktop_icon_size, extension, 1, accent);
         }
         if (isRenamingEntry(entry, s.desktop_directory_cluster)) {
-            drawInlineRename(position.x -| 4, position.y + desktop_label_y, desktop_item_width + 8, 18, ink);
+            drawInlineRename(position.x -| 4, position.y + s.desktop_icon_size + 6, desktop_item_width + 8, 18, ink);
         } else {
-            font.drawTextCentered(position.x, position.y + desktop_label_y, desktop_item_width, 14, title[0..@min(title.len, 16)], 1, ink);
+            font.drawTextCentered(position.x, position.y + s.desktop_icon_size + 6, desktop_item_width, 14, title[0..@min(title.len, 16)], 1, ink);
         }
     }
     for (shortcuts[0..shortcut_count], 0..) |item, index| {
@@ -2907,8 +2905,8 @@ fn drawDesktopShortcuts() void {
         if (selected_shortcut != null and selected_shortcut.? == index) {
             canvas.fillRoundedRect(item.x -| 4, item.y -| 4, desktop_item_width + 8, 76, 7, if (s.dark_theme) canvas.color(46, 48, 52) else canvas.color(241, 242, 244));
         }
-        drawAppIcon(item.x + (desktop_item_width - desktop_icon_size) / 2, item.y, desktop_icon_size, item.app, accent);
-        font.drawTextCentered(item.x, item.y + desktop_label_y, desktop_item_width, 14, title[0..@min(title.len, 16)], 1, ink);
+        drawAppIcon(item.x + (desktop_item_width - s.desktop_icon_size) / 2, item.y, s.desktop_icon_size, item.app, accent);
+        font.drawTextCentered(item.x, item.y + s.desktop_icon_size + 6, desktop_item_width, 14, title[0..@min(title.len, 16)], 1, ink);
     }
 }
 

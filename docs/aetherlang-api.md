@@ -85,6 +85,8 @@ Coordinates are relative to the app content area. Colors are `0xRRGGBB`. Drawing
 | `launchOnClick(id, appName)` | Launch a built-in app by its visible name |
 | `copyOnClick(id, text)` | Copy text to the system clipboard |
 | `themeOnClick(id, "light" or "dark")` | Change the desktop theme |
+| `wallpaperModeOnClick(id, "fill" or "stretch")` | Choose crop-to-fill or stretch wallpaper scaling |
+| `desktopIconSizeOnClick(id, 32, 44, or 56)` | Set desktop shortcut icon size |
 | `every(milliseconds, message)` | Repeating notification timer; 1 second to 24 hours |
 
 For an action to fire, its action ID must match an interactive button ID. A text field captures typed ASCII, Backspace, and Escape. Click actions run in the kernel event loop; they do not start threads.

@@ -10,9 +10,13 @@ const Image = struct { width: usize, height: usize, top_down: bool, bpp: usize, 
 var wallpaper_cache: ?[*]u32 = null;
 var wallpaper_width: usize = 0;
 var wallpaper_height: usize = 0;
+pub var wallpaper_stretch = false;
+var cached_wallpaper_stretch: ?bool = null;
 var blurred_wallpaper: ?[*]u32 = null;
 var blurred_width: usize = 0;
 var blurred_height: usize = 0;
+var blurred_pages: usize = 0;
+var blurred_wallpaper_stretch: ?bool = null;
 var loaded_image: ?[*]u8 = null;
 var loaded_image_len: usize = 0;
 var loaded_image_pages: usize = 0;
@@ -92,6 +96,12 @@ pub fn loadFromDisk(name: []const u8, directory: u32) bool {
 
 pub fn currentImage() []const u8 { return if (loaded_image) |ptr| ptr[0..loaded_image_len] else wallpaper; }
 pub fn currentName() []const u8 { return if (loaded_image != null) loaded_name[0..loaded_name_len] else "wallpaper.bmp"; }
+
+pub fn setWallpaperMode(mode: u8) bool {
+    if (mode > 1) return false;
+    wallpaper_stretch = mode == 1;
+    return true;
+}
 
 fn pixel(data: []const u8, image: Image, x: usize, y: usize) u32 {
     const source_y = if (image.top_down) y else image.height - 1 - y;
@@ -173,27 +183,42 @@ pub fn drawWallpaper() void {
     const h: usize = @intCast(s.fb.height);
     if (w == 0 or h == 0 or w > 8192 or h > 8192) return;
     if (wallpaper_cache == null or wallpaper_width != w or wallpaper_height != h) {
-        const image = parse(wallpaper) orelse return;
         const count = std.math.mul(usize, w, h) catch return;
         const bytes = std.math.mul(usize, count, @sizeOf(u32)) catch return;
         if (bytes > 128 * 1024 * 1024) return;
         const mem = vm.allocatePages((bytes + 4095) / 4096) orelse return;
         const cache: [*]u32 = @ptrCast(@alignCast(mem));
-        const scale = @max(@as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(image.width)), @as(f64, @floatFromInt(h)) / @as(f64, @floatFromInt(image.height)));
-        const dw: usize = @intFromFloat(@as(f64, @floatFromInt(image.width)) * scale);
-        const dh: usize = @intFromFloat(@as(f64, @floatFromInt(image.height)) * scale);
-        const crop_x = (dw -| w) / 2;
-        const crop_y = (dh -| h) / 2;
-        for (0..h) |py| {
-            const iy = @min(image.height - 1, ((py + crop_y) * image.height) / dh);
-            for (0..w) |px| {
-                const ix = @min(image.width - 1, ((px + crop_x) * image.width) / dw);
-                cache[py * w + px] = pixel(wallpaper, image, ix, iy);
-            }
-        }
         wallpaper_cache = cache;
         wallpaper_width = w;
         wallpaper_height = h;
+        cached_wallpaper_stretch = null;
+    }
+    if (cached_wallpaper_stretch == null or cached_wallpaper_stretch.? != wallpaper_stretch) {
+        const image = parse(wallpaper) orelse return;
+        const cache = wallpaper_cache.?;
+        if (wallpaper_stretch) {
+            for (0..h) |py| {
+                const iy = @min(image.height - 1, py * image.height / h);
+                for (0..w) |px| {
+                    const ix = @min(image.width - 1, px * image.width / w);
+                    cache[py * w + px] = pixel(wallpaper, image, ix, iy);
+                }
+            }
+        } else {
+            const scale = @max(@as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(image.width)), @as(f64, @floatFromInt(h)) / @as(f64, @floatFromInt(image.height)));
+            const dw: usize = @intFromFloat(@as(f64, @floatFromInt(image.width)) * scale);
+            const dh: usize = @intFromFloat(@as(f64, @floatFromInt(image.height)) * scale);
+            const crop_x = (dw -| w) / 2;
+            const crop_y = (dh -| h) / 2;
+            for (0..h) |py| {
+                const iy = @min(image.height - 1, ((py + crop_y) * image.height) / dh);
+                for (0..w) |px| {
+                    const ix = @min(image.width - 1, ((px + crop_x) * image.width) / dw);
+                    cache[py * w + px] = pixel(wallpaper, image, ix, iy);
+                }
+            }
+        }
+        cached_wallpaper_stretch = wallpaper_stretch;
     }
     const cache = wallpaper_cache orelse return;
     const stride: usize = @intCast(s.fb.pitch / 4);
@@ -211,14 +236,18 @@ pub fn drawBlurredWallpaper() void {
     const w: usize = @intCast(s.fb.width);
     const h: usize = @intCast(s.fb.height);
     if (w == 0 or h == 0) return;
-    if (blurred_wallpaper == null or blurred_width != w or blurred_height != h) {
+    if (blurred_wallpaper == null or blurred_width != w or blurred_height != h or blurred_wallpaper_stretch == null or blurred_wallpaper_stretch.? != wallpaper_stretch) {
         drawWallpaper();
         const original = wallpaper_cache orelse return;
         const count = std.math.mul(usize, w, h) catch return;
         const bytes = std.math.mul(usize, count, 4) catch return;
         if (bytes > 128 * 1024 * 1024) return;
-        const temp_memory = vm.allocatePages((bytes + 4095) / 4096) orelse return;
-        const output_memory = vm.allocatePages((bytes + 4095) / 4096) orelse return;
+        const pages = (bytes + 4095) / 4096;
+        const temp_memory = vm.allocatePages(pages) orelse return;
+        const output_memory = vm.allocatePages(pages) orelse {
+            for (0..pages) |i| vm.freePage(@intFromPtr(temp_memory) + @as(u64, @intCast(i)) * 4096);
+            return;
+        };
         const temp: [*]u32 = @ptrCast(@alignCast(temp_memory));
         const output: [*]u32 = @ptrCast(@alignCast(output_memory));
         const radius: usize = 12;
@@ -259,9 +288,13 @@ pub fn drawBlurredWallpaper() void {
                 }
             }
         }
+        for (0..pages) |i| vm.freePage(@intFromPtr(temp_memory) + @as(u64, @intCast(i)) * 4096);
+        if (blurred_wallpaper) |previous| for (0..blurred_pages) |i| vm.freePage(@intFromPtr(previous) + @as(u64, @intCast(i)) * 4096);
         blurred_wallpaper = output;
         blurred_width = w;
         blurred_height = h;
+        blurred_pages = pages;
+        blurred_wallpaper_stretch = wallpaper_stretch;
     }
     const cache = blurred_wallpaper orelse return;
     const stride: usize = @intCast(s.fb.pitch / 4);
