@@ -30,6 +30,13 @@ const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .bro
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
+const desktop_origin_x: u64 = 24;
+const desktop_origin_y: u64 = 32;
+const desktop_cell_width: u64 = 112;
+const desktop_cell_height: u64 = 96;
+const desktop_item_width: u64 = 96;
+const desktop_icon_size: u64 = 44;
+const desktop_label_y: u64 = 50;
 const DesktopMenu = enum { none, background, shortcut, desktop_file, explorer_entry, explorer_background, app_picker };
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
@@ -67,8 +74,8 @@ var shortcut_origin_y: u64 = 0;
 var selected_shortcut: ?usize = null;
 var last_shortcut_click: ?usize = null;
 var last_shortcut_click_tick: u64 = 0;
-var pending_shortcut_x: u64 = 20;
-var pending_shortcut_y: u64 = 36;
+var pending_shortcut_x: u64 = desktop_origin_x;
+var pending_shortcut_y: u64 = desktop_origin_y;
 var pending_file_click: ?usize = null;
 var renaming_shortcut: ?usize = null;
 var rename_buffer: [255]u8 = @splat(0);
@@ -270,7 +277,7 @@ fn refreshDesktopFiles() void {
                 const column = saved[cursor + 65];
                 const row = saved[cursor + 66];
                 if (name_len == entry.name_len and std.mem.eql(u8, entry.name[0..entry.name_len], saved[cursor + 1 ..][0..name_len])) {
-                    const pos = snapToGrid(20 + @as(u64, column) * 88, 36 + @as(u64, row) * 76, false);
+                    const pos = snapToGrid(desktop_origin_x + @as(u64, column) * desktop_cell_width, desktop_origin_y + @as(u64, row) * desktop_cell_height, false);
                     if (!filePositionTaken(pos.x, pos.y, index)) {
                         desktop_file_positions[index] = .{ .x = pos.x, .y = pos.y };
                         found = true;
@@ -280,14 +287,14 @@ fn refreshDesktopFiles() void {
             }
         }
         if (!found) {
-            const max_x = s.fb.width -| 72;
-            const max_y = s.fb.height -| 54 -| 60;
-            const columns = (max_x -| 20) / 88 + 1;
-            const rows = (max_y -| 36) / 76 + 1;
+            const max_x = s.fb.width -| desktop_item_width;
+            const max_y = s.fb.height -| 132;
+            const columns = (max_x -| desktop_origin_x) / desktop_cell_width + 1;
+            const rows = (max_y -| desktop_origin_y) / desktop_cell_height + 1;
             outer: for (0..@as(usize, @intCast(rows))) |row| {
                 for (0..@as(usize, @intCast(columns))) |column| {
-                    const x = 20 + @as(u64, @intCast(column)) * 88;
-                    const y = 36 + @as(u64, @intCast(row)) * 76;
+                    const x = desktop_origin_x + @as(u64, @intCast(column)) * desktop_cell_width;
+                    const y = desktop_origin_y + @as(u64, @intCast(row)) * desktop_cell_height;
                     if (!shortcutCellOccupied(x, y, null) and !filePositionTaken(x, y, index)) {
                         desktop_file_positions[index] = .{ .x = x, .y = y };
                         break :outer;
@@ -314,8 +321,8 @@ fn saveDesktopFilePositions() void {
     for (desktop_files[0..desktop_file_count], 0..) |entry, i| {
         data[cursor] = entry.name_len;
         @memcpy(data[cursor + 1 ..][0..entry.name_len], entry.name[0..entry.name_len]);
-        data[cursor + 65] = @intCast((desktop_file_positions[i].x -| 20) / 88);
-        data[cursor + 66] = @intCast((desktop_file_positions[i].y -| 36) / 76);
+        data[cursor + 65] = @intCast((desktop_file_positions[i].x -| desktop_origin_x) / desktop_cell_width);
+        data[cursor + 66] = @intCast((desktop_file_positions[i].y -| desktop_origin_y) / desktop_cell_height);
         cursor += 67;
     }
     _ = fat32.writeFileAt(fat32.rootCluster(), "AETHPOS.DAT", data[0..cursor]);
@@ -348,19 +355,19 @@ pub fn init() void {
             cursor += 4 + name_len;
         } else cursor += 3;
         if (name_len == 6 and std.mem.eql(u8, name[0..name_len], "Finder")) {
-            app_id = @intFromEnum(s.App.files);
+            app_id = @backingInt(s.App.files);
             name = @splat(0);
             @memcpy(name[0..5], "Files");
             name_len = 5;
             finder_label_migrated = true;
         }
         var app: ?s.App = null;
-        for (menu_apps) |candidate| if (@intFromEnum(candidate) == app_id) {
+        for (menu_apps) |candidate| if (@backingInt(candidate) == app_id) {
             app = candidate;
             break;
         };
         if (app == null) continue;
-        const pos = snapToGrid(20 + @as(u64, column) * 88, 36 + @as(u64, row) * 76, false);
+        const pos = snapToGrid(desktop_origin_x + @as(u64, column) * desktop_cell_width, desktop_origin_y + @as(u64, row) * desktop_cell_height, false);
         const available = availableGridPosition(pos.x, pos.y, null) orelse continue;
         shortcuts[shortcut_count] = .{ .app = app.?, .x = available.x, .y = available.y, .name = name, .name_len = @intCast(name_len) };
         shortcut_count += 1;
@@ -377,9 +384,9 @@ fn saveShortcuts() void {
     var length: usize = 9;
     for (shortcuts[0..shortcut_count]) |item| {
         const offset = length;
-        data[offset] = @intFromEnum(item.app);
-        data[offset + 1] = @intCast((item.x -| 20) / 88);
-        data[offset + 2] = @intCast((item.y -| 36) / 76);
+        data[offset] = @backingInt(item.app);
+        data[offset + 1] = @intCast((item.x -| desktop_origin_x) / desktop_cell_width);
+        data[offset + 2] = @intCast((item.y -| desktop_origin_y) / desktop_cell_height);
         data[offset + 3] = item.name_len;
         @memcpy(data[offset + 4 ..][0..item.name_len], item.name[0..item.name_len]);
         length += 4 + item.name_len;
@@ -388,19 +395,15 @@ fn saveShortcuts() void {
 }
 
 fn snapToGrid(x: u64, y: u64, nearest: bool) Shortcut {
-    const origin_x: u64 = 20;
-    const origin_y: u64 = 36;
-    const cell_w: u64 = 88;
-    const cell_h: u64 = 76;
-    const max_x = s.fb.width -| 72;
-    const max_y = s.fb.height -| 54 -| 60;
-    const rel_x = x -| origin_x;
-    const rel_y = y -| origin_y;
-    var column = if (nearest) (rel_x + cell_w / 2) / cell_w else rel_x / cell_w;
-    var row = if (nearest) (rel_y + cell_h / 2) / cell_h else rel_y / cell_h;
-    column = @min(column, (max_x -| origin_x) / cell_w);
-    row = @min(row, (max_y -| origin_y) / cell_h);
-    return .{ .app = .none, .x = @min(origin_x + column * cell_w, max_x), .y = @min(origin_y + row * cell_h, max_y) };
+    const max_x = s.fb.width -| desktop_item_width;
+    const max_y = s.fb.height -| 132;
+    const rel_x = x -| desktop_origin_x;
+    const rel_y = y -| desktop_origin_y;
+    var column = if (nearest) (rel_x + desktop_cell_width / 2) / desktop_cell_width else rel_x / desktop_cell_width;
+    var row = if (nearest) (rel_y + desktop_cell_height / 2) / desktop_cell_height else rel_y / desktop_cell_height;
+    column = @min(column, (max_x -| desktop_origin_x) / desktop_cell_width);
+    row = @min(row, (max_y -| desktop_origin_y) / desktop_cell_height);
+    return .{ .app = .none, .x = @min(desktop_origin_x + column * desktop_cell_width, max_x), .y = @min(desktop_origin_y + row * desktop_cell_height, max_y) };
 }
 
 fn shortcutCellOccupied(x: u64, y: u64, except: ?usize) bool {
@@ -427,14 +430,14 @@ fn gridCellOccupied(x: u64, y: u64, except: ?usize) bool {
 fn availableGridPosition(preferred_x: u64, preferred_y: u64, except: ?usize) ?Shortcut {
     const preferred = snapToGrid(preferred_x, preferred_y, false);
     if (!gridCellOccupied(preferred.x, preferred.y, except)) return preferred;
-    const max_x = s.fb.width -| 72;
-    const max_y = s.fb.height -| 54 -| 60;
-    const columns = (max_x -| 20) / 88 + 1;
-    const rows = (max_y -| 36) / 76 + 1;
+    const max_x = s.fb.width -| desktop_item_width;
+    const max_y = s.fb.height -| 132;
+    const columns = (max_x -| desktop_origin_x) / desktop_cell_width + 1;
+    const rows = (max_y -| desktop_origin_y) / desktop_cell_height + 1;
     for (0..@as(usize, @intCast(rows))) |row| {
         for (0..@as(usize, @intCast(columns))) |column| {
-            const x = 20 + @as(u64, @intCast(column)) * 88;
-            const y = 36 + @as(u64, @intCast(row)) * 76;
+            const x = desktop_origin_x + @as(u64, @intCast(column)) * desktop_cell_width;
+            const y = desktop_origin_y + @as(u64, @intCast(row)) * desktop_cell_height;
             if (!gridCellOccupied(x, y, except)) return .{ .app = .none, .x = x, .y = y };
         }
     }
@@ -444,7 +447,7 @@ fn availableGridPosition(preferred_x: u64, preferred_y: u64, except: ?usize) ?Sh
 fn shortcutAt(x: u64, y: u64) ?usize {
     for (0..shortcut_count) |i| {
         const item = shortcuts[i];
-        if (x >= item.x and x < item.x + 72 and y >= item.y and y < item.y + 60) return i;
+        if (x >= item.x and x < item.x + desktop_item_width and y >= item.y and y < item.y + 76) return i;
     }
     return null;
 }
@@ -452,7 +455,7 @@ fn shortcutAt(x: u64, y: u64) ?usize {
 fn desktopFileAt(x: u64, y: u64) ?usize {
     for (0..desktop_file_count) |i| {
         const pos = desktopFilePosition(i) orelse continue;
-        if (x >= pos.x and x < pos.x + 72 and y >= pos.y and y < pos.y + 60) return i;
+        if (x >= pos.x and x < pos.x + desktop_item_width and y >= pos.y and y < pos.y + 76) return i;
     }
     return null;
 }
@@ -691,7 +694,8 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
     while (order_index < s.windows.len) : (order_index += 1) {
         const index = if (s.active_window >= 0)
             (@as(usize, @intCast(s.active_window)) + s.windows.len - order_index) % s.windows.len
-        else s.windows.len - 1 - order_index;
+        else
+            s.windows.len - 1 - order_index;
         const win = s.windows[index];
         if (!win.open or win.minimized or x < win.x or x >= win.x + win.w or y < win.y or y >= win.y + win.h) continue;
         desktop_menu = .none;
@@ -816,16 +820,16 @@ pub fn handleMouseMove(x: u64, y: u64) void {
         if (index >= shortcut_count) return;
         if (x > shortcut_press_x + 4 or shortcut_press_x > x + 4 or y > shortcut_press_y + 4 or shortcut_press_y > y + 4) shortcut_dragged = true;
         if (shortcut_dragged) {
-            shortcuts[index].x = @min(x -| 36, s.fb.width -| 72);
-            shortcuts[index].y = @min(y -| 20, s.fb.height -| 114);
+            shortcuts[index].x = @min(x -| desktop_item_width / 2, s.fb.width -| desktop_item_width);
+            shortcuts[index].y = @min(y -| desktop_icon_size / 2, s.fb.height -| 132);
         }
     }
     if (dragging_file) |index| {
         if (index >= desktop_file_count) return;
         if (x > shortcut_press_x + 4 or shortcut_press_x > x + 4 or y > shortcut_press_y + 4 or shortcut_press_y > y + 4) shortcut_dragged = true;
         if (shortcut_dragged) {
-            desktop_file_positions[index].x = @min(x -| 36, s.fb.width -| 72);
-            desktop_file_positions[index].y = @min(y -| 20, s.fb.height -| 114);
+            desktop_file_positions[index].x = @min(x -| desktop_item_width / 2, s.fb.width -| desktop_item_width);
+            desktop_file_positions[index].y = @min(y -| desktop_icon_size / 2, s.fb.height -| 132);
         }
     }
 }
@@ -1121,7 +1125,7 @@ pub fn launchApp(app: s.App) void {
     if (app == .aether_studio and (s.editor_filename_len == 0 or s.windows[9].app != .aether_studio)) {
         _ = editor.open("hello.aeth");
         if (s.editor_len == 0) {
-        const sample = "app \"Aether System Monitor\"\n\nconst std = @import(\"std\");\nconst ui = @import(\"ui\");\nconst os = @import(\"os\");\nconst fs = @import(\"fs\");\nconst gfx = @import(\"graphics\");\n\nconst background: u32 = 0xf4f6fb;\nconst title = \"AetherOS System Monitor\";\n\nfn draw() void {\n    gfx.clear(background);\n    ui.panel(20, 20, 560, 52, 0x315fbd);\n    ui.border(20, 20, 560, 52, 0x14284b);\n    ui.label(36, 38, 0xffffff, title);\n    ui.circle(548, 46, 16, 0xffffff);\n    ui.divider(36, 82, 564, 82, 0x315fbd);\n    os.clock(32, 100, 0x20242b);\n    os.info(32, 140, 0x20242b);\n    os.network(32, 236, 0x20242b);\n    fs.list(320, 100, 0x20242b);\n    fs.readText(32, 270, 0x20242b, \"README.TXT\");\n}\n";
+            const sample = "app \"Aether System Monitor\"\n\nconst std = @import(\"std\");\nconst ui = @import(\"ui\");\nconst os = @import(\"os\");\nconst fs = @import(\"fs\");\nconst gfx = @import(\"graphics\");\n\nconst background: u32 = 0xf4f6fb;\nconst title = \"AetherOS System Monitor\";\n\nfn draw() void {\n    gfx.clear(background);\n    ui.panel(20, 20, 560, 52, 0x315fbd);\n    ui.border(20, 20, 560, 52, 0x14284b);\n    ui.label(36, 38, 0xffffff, title);\n    ui.circle(548, 46, 16, 0xffffff);\n    ui.divider(36, 82, 564, 82, 0x315fbd);\n    os.clock(32, 100, 0x20242b);\n    os.info(32, 140, 0x20242b);\n    os.network(32, 236, 0x20242b);\n    fs.list(320, 100, 0x20242b);\n    fs.readText(32, 270, 0x20242b, \"README.TXT\");\n}\n";
             @memcpy(s.editor_buffer[0..sample.len], sample);
             s.editor_len = sample.len;
             s.editor_cursor = sample.len;
@@ -2849,7 +2853,9 @@ fn drawLockScreen() void {
     font.drawTextCentered(0, avatar_y + 85, s.fb.width, 16, "Press Enter or click to unlock", 1, white);
 }
 
-fn lockAvatarY() u64 { return s.fb.height * 76 / 100; }
+fn lockAvatarY() u64 {
+    return s.fb.height * 76 / 100;
+}
 
 fn lockDate(buffer: *[48]u8) []const u8 {
     const months = [_][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
@@ -2876,32 +2882,33 @@ fn drawDesktopShortcuts() void {
         const item_id = shortcut_capacity + index;
         const title = entry.name[0..entry.name_len];
         if (selected_shortcut != null and selected_shortcut.? == item_id) {
-            canvas.fillRoundedRect(position.x -| 4, position.y -| 3, 80, 66, 5, if (s.dark_theme) canvas.color(54, 54, 56) else canvas.color(226, 226, 226));
+            canvas.fillRoundedRect(position.x -| 4, position.y -| 4, desktop_item_width + 8, 76, 7, if (s.dark_theme) canvas.color(46, 48, 52) else canvas.color(241, 242, 244));
         }
-        canvas.fillRoundedRect(position.x + 16, position.y, 40, 40, 9, icon_bg);
+        const icon_x = position.x + (desktop_item_width - desktop_icon_size) / 2;
+        canvas.fillRoundedRect(icon_x, position.y, desktop_icon_size, desktop_icon_size, 10, icon_bg);
         if ((entry.attributes & 0x10) != 0) {
-            font.drawTextCentered(position.x + 16, position.y, 40, 40, "DIR", 1, accent);
+            font.drawTextCentered(icon_x, position.y, desktop_icon_size, desktop_icon_size, "DIR", 1, accent);
         } else {
             var extension_start: usize = 0;
             for (title, 0..) |ch, i| if (ch == '.') {
                 extension_start = i + 1;
             };
             const extension = if (extension_start < title.len) title[extension_start..@min(title.len, extension_start + 3)] else title[0..@min(title.len, 3)];
-            font.drawTextCentered(position.x + 16, position.y, 40, 40, extension, 1, accent);
+            font.drawTextCentered(icon_x, position.y, desktop_icon_size, desktop_icon_size, extension, 1, accent);
         }
         if (isRenamingEntry(entry, s.desktop_directory_cluster)) {
-            drawInlineRename(position.x -| 4, position.y + 42, 80, 18, ink);
+            drawInlineRename(position.x -| 4, position.y + desktop_label_y, desktop_item_width + 8, 18, ink);
         } else {
-            font.drawTextCentered(position.x, position.y + 44, 72, 14, title[0..@min(title.len, 12)], 1, ink);
+            font.drawTextCentered(position.x, position.y + desktop_label_y, desktop_item_width, 14, title[0..@min(title.len, 16)], 1, ink);
         }
     }
     for (shortcuts[0..shortcut_count], 0..) |item, index| {
         const title = if (item.name_len != 0) item.name[0..item.name_len] else appTitle(item.app);
         if (selected_shortcut != null and selected_shortcut.? == index) {
-            canvas.fillRoundedRect(item.x -| 4, item.y -| 3, 80, 66, 5, if (s.dark_theme) canvas.color(54, 54, 56) else canvas.color(226, 226, 226));
+            canvas.fillRoundedRect(item.x -| 4, item.y -| 4, desktop_item_width + 8, 76, 7, if (s.dark_theme) canvas.color(46, 48, 52) else canvas.color(241, 242, 244));
         }
-        drawAppIcon(item.x + 16, item.y, 40, item.app, accent);
-        font.drawTextCentered(item.x, item.y + 44, 72, 14, title, 1, ink);
+        drawAppIcon(item.x + (desktop_item_width - desktop_icon_size) / 2, item.y, desktop_icon_size, item.app, accent);
+        font.drawTextCentered(item.x, item.y + desktop_label_y, desktop_item_width, 14, title[0..@min(title.len, 16)], 1, ink);
     }
 }
 
