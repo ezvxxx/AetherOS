@@ -1,21 +1,180 @@
 app "Settings"
-version "1.0.0"
-icon 0x69707c
+version "1.1.0"
+icon 0x62666d
 permissions 0x20
-window 640 440
+window 920 580
+redraw on_event
 
 const ui = @import("ui");
+const os = @import("os");
 const gfx = @import("graphics");
+const state = @import("state");
 
-gfx.clear(0xf4f6fb);
-ui.roundedPanel(14, 12, 568, 46, 8, 0x315fbd);
-ui.label(30, 30, 0xffffff, "Personalization");
-ui.roundedPanel(14, 68, 568, 112, 8, 0xffffff);
-ui.label(30, 84, 0x596273, "Choose the desktop theme");
-ui.button(1, 30, 112, 220, 48, 0xe2e2e2, "Light theme");
-ui.button(2, 270, 112, 220, 48, 0x38383a, "Dark theme");
-ui.themeOnClick(1, "light");
-ui.themeOnClick(2, "dark");
-ui.roundedPanel(14, 194, 568, 94, 8, 0xffffff);
-ui.label(30, 214, 0x20242b, "Wallpapers are preserved when themes change.");
-ui.label(30, 246, 0x596273, "More settings will arrive in later SDK versions.");
+var page: u32 = 0;
+
+// A calm neutral palette lets the selected system theme set contrast.
+const ink: u32 = 0x202124;
+const muted: u32 = 0x73777d;
+const surface: u32 = 0xffffff;
+const background: u32 = 0xf3f4f5;
+const selected: u32 = 0xe5e6e8;
+const control: u32 = 0xeeeeef;
+
+gfx.clear(background);
+ui.roundedPanel(12, 12, 202, 548, 12, surface);
+ui.label(28, 28, ink, "Settings");
+ui.label(28, 52, muted, "AetherOS preferences");
+ui.divider(28, 78, 196, 78, 0xd9dade);
+
+if page == 0 {
+    ui.button(1, 22, 91, 182, 34, selected, "Home");
+}
+if page != 0 {
+    ui.button(1, 22, 91, 182, 34, surface, "Home");
+}
+if page == 1 {
+    ui.button(2, 22, 131, 182, 34, selected, "Personalization");
+}
+if page != 1 {
+    ui.button(2, 22, 131, 182, 34, surface, "Personalization");
+}
+if page == 2 {
+    ui.button(3, 22, 171, 182, 34, selected, "Display");
+}
+if page != 2 {
+    ui.button(3, 22, 171, 182, 34, surface, "Display");
+}
+if page == 3 {
+    ui.button(4, 22, 211, 182, 34, selected, "Sound");
+}
+if page != 3 {
+    ui.button(4, 22, 211, 182, 34, surface, "Sound");
+}
+if page == 4 {
+    ui.button(5, 22, 251, 182, 34, selected, "Network");
+}
+if page != 4 {
+    ui.button(5, 22, 251, 182, 34, surface, "Network");
+}
+if page == 5 {
+    ui.button(6, 22, 291, 182, 34, selected, "About AetherOS");
+}
+if page != 5 {
+    ui.button(6, 22, 291, 182, 34, surface, "About AetherOS");
+}
+state.setOnClick(1, page, 0);
+state.setOnClick(2, page, 1);
+state.setOnClick(3, page, 2);
+state.setOnClick(4, page, 3);
+state.setOnClick(5, page, 4);
+state.setOnClick(6, page, 5);
+
+if page == 0 {
+    ui.label(238, 22, ink, "Home");
+    ui.label(238, 48, muted, "Make AetherOS feel like yours.");
+    ui.roundedPanel(230, 76, 666, 112, 12, surface);
+    ui.label(252, 96, ink, "Your AetherOS");
+    ui.label(252, 124, muted, "Personalize the desktop, review your device, and manage preferences.");
+
+    ui.roundedPanel(230, 202, 322, 166, 12, surface);
+    ui.label(250, 222, ink, "Appearance");
+    ui.label(250, 248, muted, "Choose a light or dark desktop.");
+    ui.button(20, 250, 290, 126, 42, control, "Light theme");
+    ui.button(21, 386, 290, 126, 42, control, "Dark theme");
+    ui.themeOnClick(20, "light");
+    ui.themeOnClick(21, "dark");
+
+    ui.roundedPanel(568, 202, 328, 166, 12, surface);
+    ui.label(588, 222, ink, "Wallpaper");
+    ui.label(588, 250, muted, "Snowy forest");
+    ui.label(588, 276, muted, "Your wallpaper stays the same when you change themes.");
+    ui.button(22, 588, 310, 146, 38, control, "Personalization");
+    state.setOnClick(22, page, 1);
+
+    ui.label(238, 392, ink, "Explore settings");
+    ui.roundedPanel(230, 420, 208, 116, 10, surface);
+    ui.label(248, 438, ink, "Display");
+    ui.label(248, 462, muted, "Resolution and device info");
+    ui.button(23, 248, 486, 172, 34, control, "Open Display");
+    state.setOnClick(23, page, 2);
+
+    ui.roundedPanel(450, 420, 208, 116, 10, surface);
+    ui.label(468, 438, ink, "Sound");
+    ui.label(468, 462, muted, "Playback and volume controls");
+    ui.button(24, 468, 486, 172, 34, control, "Open Sound");
+    state.setOnClick(24, page, 3);
+
+    ui.roundedPanel(670, 420, 226, 116, 10, surface);
+    ui.label(688, 438, ink, "Network");
+    ui.label(688, 462, muted, "Ethernet connection status");
+    ui.button(25, 688, 486, 190, 34, control, "Open Network");
+    state.setOnClick(25, page, 4);
+}
+
+if page == 1 {
+    ui.label(238, 22, ink, "Personalization");
+    ui.label(238, 48, muted, "Adjust the look of your desktop.");
+    ui.roundedPanel(230, 82, 666, 176, 12, surface);
+    ui.label(252, 104, ink, "Theme");
+    ui.label(252, 132, muted, "Choose the appearance used across AetherOS.");
+    ui.button(20, 252, 174, 176, 42, control, "Light theme");
+    ui.button(21, 438, 174, 176, 42, control, "Dark theme");
+    ui.themeOnClick(20, "light");
+    ui.themeOnClick(21, "dark");
+    ui.roundedPanel(230, 276, 666, 154, 12, surface);
+    ui.label(252, 298, ink, "Wallpaper");
+    ui.label(252, 328, muted, "Snowy forest");
+    ui.label(252, 356, muted, "Wallpaper selection is coming in a future update.");
+    ui.label(252, 396, muted, "Changing the theme never replaces your wallpaper.");
+    ui.roundedPanel(230, 448, 666, 88, 12, surface);
+    ui.label(252, 470, ink, "Desktop icons and accent colors");
+    ui.label(252, 498, muted, "More personalization controls are in development.");
+}
+
+if page == 2 {
+    ui.label(238, 22, ink, "Display");
+    ui.label(238, 48, muted, "Screen and device information.");
+    ui.roundedPanel(230, 82, 666, 210, 12, surface);
+    os.info(252, 104, ink);
+    ui.roundedPanel(230, 310, 666, 132, 12, surface);
+    ui.label(252, 334, ink, "Automatic display detection");
+    ui.label(252, 364, muted, "AetherOS reads the active framebuffer mode at boot.");
+    ui.label(252, 390, muted, "The shown resolution depends on firmware and virtual machine settings.");
+}
+
+if page == 3 {
+    ui.label(238, 22, ink, "Sound");
+    ui.label(238, 48, muted, "Audio device and playback controls.");
+    ui.roundedPanel(230, 82, 666, 144, 12, surface);
+    ui.label(252, 104, ink, "Volume");
+    ui.label(252, 134, muted, "Use the speaker control in the taskbar to change volume.");
+    ui.label(252, 164, muted, "Audio playback is supported when a compatible device is detected.");
+    ui.roundedPanel(230, 244, 666, 150, 12, surface);
+    ui.label(252, 266, ink, "Device details");
+    os.devices(252, 296, muted);
+    ui.label(252, 370, muted, "Advanced audio settings are in development.");
+}
+
+if page == 4 {
+    ui.label(238, 22, ink, "Network");
+    ui.label(238, 48, muted, "Connection status and network details.");
+    ui.roundedPanel(230, 82, 666, 144, 12, surface);
+    ui.label(252, 104, ink, "Ethernet");
+    os.network(252, 138, ink);
+    ui.roundedPanel(230, 244, 666, 132, 12, surface);
+    ui.label(252, 266, ink, "Wi-Fi");
+    ui.label(252, 296, muted, "Wireless scanning and connection controls are in development.");
+}
+
+if page == 5 {
+    ui.label(238, 22, ink, "About AetherOS");
+    ui.label(238, 48, muted, "A quick overview of this system.");
+    ui.roundedPanel(230, 82, 666, 132, 12, surface);
+    os.info(252, 104, ink);
+    ui.roundedPanel(230, 230, 326, 142, 12, surface);
+    ui.label(252, 252, ink, "Account");
+    os.account(252, 282, muted);
+    ui.roundedPanel(568, 230, 328, 142, 12, surface);
+    ui.label(590, 252, ink, "Devices");
+    os.devices(590, 282, muted);
+}

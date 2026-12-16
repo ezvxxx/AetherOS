@@ -1,6 +1,7 @@
 """Rebuild AetherOS's embedded .ath applications deterministically."""
 from pathlib import Path
 import ast
+import re
 import struct
 
 OUT = Path(__file__).resolve().parents[1] / "apps" / "builtin"
@@ -32,6 +33,10 @@ def panel(x, y, width, height, radius, color):
 
 def os_call(op, x, y, color):
     return bytes([op]) + u16(x) + u16(y) + u32(color)
+
+
+def divider(x1, y1, x2, y2, color):
+    return bytes([4]) + b"".join(u16(v) for v in (x1, y1, x2, y2)) + u32(color)
 
 
 def button(widget_id, x, y, width, height, color, label):
@@ -88,6 +93,8 @@ def value(token):
     token = token.strip()
     if token.startswith('"'):
         return ast.literal_eval(token)
+    if re.fullmatch(r"[A-Za-z_]\w*", token):
+        return token
     return int(token, 0)
 
 
@@ -95,12 +102,45 @@ def compile_source(path):
     name, version, icon, permissions = "", "1.0.0", 0x315FBD, 0
     width, height, redraw_on_event = 640, 440, False
     instructions = []
+    variables = {}
+    constants = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip().removesuffix(";").strip()
+        const_match = re.fullmatch(r"const\s+([A-Za-z_]\w*)\s*:\s*u(?:8|16|32)\s*=\s*(0[xX][0-9a-fA-F]+|\d+)", line)
+        if const_match:
+            constants[const_match.group(1)] = int(const_match.group(2), 0)
+        match = re.fullmatch(r"var\s+([A-Za-z_]\w*)\s*:\s*u(?:8|16|32)\s*=\s*(0[xX][0-9a-fA-F]+|\d+)", line)
+        if match:
+            if match.group(1) in variables or len(variables) == 16:
+                raise ValueError(f"invalid app state declaration in {path.name}: {line}")
+            variables[match.group(1)] = (len(variables), int(match.group(2), 0))
+    # Mutable state is initialized before the first draw/event pass.
+    for slot, initial in variables.values():
+        instructions.append(bytes([33, slot]) + u32(initial))
+    branches = []
     os_ops = {"info": 7, "network": 8, "clock": 9, "list": 10, "memory": 13, "devices": 14, "account": 15}
     for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if line.endswith(";"):
-            line = line[:-1].rstrip()
-        if not line or line.startswith("//") or line.startswith("const "):
+        line = raw.strip().removesuffix(";").strip()
+        if not line or line.startswith("//") or line.startswith(("const ", "var ", "import ")):
+            continue
+        if line == "}":
+            if not branches:
+                raise ValueError(f"unmatched conditional close in {path.name}")
+            branch_index = branches.pop()
+            branch = bytearray(instructions[branch_index])
+            branch[7] = len(instructions) - branch_index - 1
+            if branch[7] > 255:
+                raise ValueError(f"conditional body too large in {path.name}")
+            instructions[branch_index] = bytes(branch)
+            continue
+        if line.startswith("if ") and line.endswith("{"):
+            match = re.fullmatch(r"if\s+([A-Za-z_]\w*)\s*(==|!=)\s*(0[xX][0-9a-fA-F]+|\d+)\s*\{", line)
+            if not match or match.group(1) not in variables:
+                raise ValueError(f"invalid state condition in {path.name}: {line}")
+            slot = variables[match.group(1)][0]
+            expected = int(match.group(3), 0)
+            instructions.append(bytes([34, slot, int(match.group(2) == "!=")]) + u32(expected) + b"\0")
+            branches.append(len(instructions) - 1)
             continue
         if line.startswith("app "):
             name = value(line[4:])
@@ -127,12 +167,15 @@ def compile_source(path):
             raise ValueError(f"unsupported AetherLang statement in {path.name}: {line}")
         call = line[:open_paren].split(".")[-1]
         args = [value(item) for item in split_arguments(line[open_paren + 1:-1])]
+        args = [constants.get(item, item) if isinstance(item, str) else item for item in args]
         if call == "clear" and len(args) == 1:
             instructions.append(clear(args[0]))
         elif call == "panel" and len(args) == 5:
             instructions.append(bytes([2]) + b"".join(u16(v) for v in args[:4]) + u32(args[4]))
         elif call == "roundedPanel" and len(args) == 6:
             instructions.append(panel(*args[:5], args[5]))
+        elif call == "divider" and len(args) == 5:
+            instructions.append(divider(*args))
         elif call == "label" and len(args) == 4:
             instructions.append(text(*args))
         elif call == "button" and len(args) == 7:
@@ -140,10 +183,20 @@ def compile_source(path):
         elif call == "themeOnClick" and len(args) == 2:
             instructions.append(bytes([22, args[0], int(args[1] == "dark")]))
             permissions |= 1 << 5
+        elif call == "setOnClick" and len(args) == 3:
+            if args[1] not in variables:
+                raise ValueError(f"unknown state variable in {path.name}: {args[1]}")
+            instructions.append(bytes([31, args[0], variables[args[1]][0]]) + u32(args[2]))
+        elif call == "number" and len(args) == 4:
+            if args[3] not in variables:
+                raise ValueError(f"unknown state variable in {path.name}: {args[3]}")
+            instructions.append(bytes([30]) + u16(args[0]) + u16(args[1]) + u32(args[2]) + bytes([variables[args[3]][0]]))
         elif call in os_ops and len(args) == 3:
             instructions.append(os_call(os_ops[call], *args))
         else:
             raise ValueError(f"unsupported built-in SDK call in {path.name}: {line}")
+    if branches:
+        raise ValueError(f"unclosed conditional in {path.name}")
     return app(name, version, icon, permissions, width, height, instructions, redraw_on_event)
 
 
