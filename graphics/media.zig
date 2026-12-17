@@ -12,7 +12,7 @@ var selected_name_len: usize = 0;
 pub fn allocate(width: usize, height: usize) ?Picture {
     if (width == 0 or height == 0 or width > 8192 or height > 8192) return null;
     const count = std.math.mul(usize, width, height) catch return null;
-    if (count > 4 * 1024 * 1024) return null;
+    if (count > 8 * 1024 * 1024) return null;
     const bytes = std.math.mul(usize, count, @sizeOf(u32)) catch return null;
     const pages = (bytes + 4095) / 4096;
     const memory = vm.allocatePages(pages) orelse return null;

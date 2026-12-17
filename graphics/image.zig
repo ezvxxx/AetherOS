@@ -8,13 +8,16 @@ const media = @import("media.zig");
 const codecs = @import("z2dimg");
 
 pub const max_file_bytes = 16 * 1024 * 1024;
-pub const max_pixels: u64 = 4 * 1024 * 1024;
+pub const max_pixels: u64 = 8 * 1024 * 1024;
+const default_wallpaper_bytes = @embedFile("../assets/wallpaper.jpg");
 
 pub const Decoded = media.Picture;
 var desktop_wallpaper: ?Decoded = null;
 var desktop_wallpaper_generation: u32 = 0;
 var desktop_wallpaper_name: [64]u8 = @splat(0);
 var desktop_wallpaper_name_len: usize = 0;
+var default_wallpaper: ?Decoded = null;
+var default_wallpaper_loaded = false;
 
 fn freePages(pointer: [*]u8, pages: usize) void {
     for (0..pages) |i| vm.freePage(@intFromPtr(pointer) + @as(u64, @intCast(i)) * 4096);
@@ -99,6 +102,15 @@ pub fn setDesktopWallpaperFromDisk(name: []const u8, directory: u32) bool {
 
 pub fn desktopWallpaper() ?Decoded {
     return desktop_wallpaper;
+}
+
+/// Lazily decode the original bundled JPEG once; the source bytes stay embedded unchanged.
+pub fn defaultDesktopWallpaper() ?Decoded {
+    if (!default_wallpaper_loaded) {
+        default_wallpaper_loaded = true;
+        default_wallpaper = decode(default_wallpaper_bytes);
+    }
+    return default_wallpaper;
 }
 
 pub fn desktopWallpaperGeneration() u32 {

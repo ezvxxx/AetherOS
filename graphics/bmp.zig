@@ -230,7 +230,7 @@ pub fn drawWallpaper() void {
     const wallpaper_generation = wallpaper_image.desktopWallpaperGeneration();
     if (cached_wallpaper_stretch == null or cached_wallpaper_stretch.? != wallpaper_stretch or cached_wallpaper_generation == null or cached_wallpaper_generation.? != wallpaper_generation) {
         const cache = wallpaper_cache.?;
-        if (wallpaper_image.desktopWallpaper()) |chosen| {
+        if (wallpaper_image.desktopWallpaper() orelse wallpaper_image.defaultDesktopWallpaper()) |chosen| {
             drawPictureWallpaper(cache, w, h, chosen, wallpaper_stretch);
         } else {
             const source = parse(wallpaper) orelse return;
