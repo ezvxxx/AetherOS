@@ -247,6 +247,32 @@ pub fn fillRoundedRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32) 
     }
 }
 
+/// Blend a rounded rectangle over the current frame, for translucent glass UI.
+/// Opacity uses the same 0..64 coverage scale as the rasterizer.
+pub fn fillRoundedRectAlpha(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32, opacity: u8) void {
+    if (w == 0 or h == 0 or opacity == 0) return;
+    const alpha = @min(opacity, 64);
+    const r = @min(radius, @min(w / 2, h / 2));
+    if (r == 0) {
+        var row: u64 = 0;
+        while (row < h) : (row += 1) {
+            var column: u64 = 0;
+            while (column < w) : (column += 1) blendPixel(x + column, y + row, value, alpha);
+        }
+        return;
+    }
+    var row: u64 = 0;
+    while (row < h) : (row += 1) {
+        const corner_row = if (row < r) row else if (row >= h -| r) h - 1 - row else r;
+        var column: u64 = 0;
+        while (column < w) : (column += 1) {
+            const edge_coverage: u8 = if (column < r and row < r) roundedCornerCoverage(column, corner_row, r) else if (column >= w -| r and row < r) roundedCornerCoverage(w - 1 - column, corner_row, r) else if (column < r and row >= h -| r) roundedCornerCoverage(column, corner_row, r) else if (column >= w -| r and row >= h -| r) roundedCornerCoverage(w - 1 - column, corner_row, r) else 64;
+            const coverage: u8 = @intCast((@as(u16, edge_coverage) * alpha + 32) / 64);
+            blendPixel(x + column, y + row, value, coverage);
+        }
+    }
+}
+
 /// Fill a title strip with antialiased top corners and square bottom corners.
 pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32) void {
     if (w == 0 or h == 0) return;
@@ -267,6 +293,30 @@ pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u3
             const coverage = roundedCornerCoverage(column, row, r);
             blendPixel(x + column, y + row, value, coverage);
             blendPixel(x + w - 1 - column, y + row, value, coverage);
+        }
+    }
+}
+
+pub fn fillRoundedTopRectAlpha(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32, opacity: u8) void {
+    if (w == 0 or h == 0 or opacity == 0) return;
+    const alpha = @min(opacity, 64);
+    const r = @min(radius, @min(w / 2, h));
+    if (r == 0) {
+        fillRoundedRectAlpha(x, y, w, h, 0, value, alpha);
+        return;
+    }
+    var row: u64 = 0;
+    while (row < h) : (row += 1) {
+        if (row >= r) {
+            var column: u64 = 0;
+            while (column < w) : (column += 1) blendPixel(x + column, y + row, value, alpha);
+            continue;
+        }
+        var column: u64 = 0;
+        while (column < w) : (column += 1) {
+            const edge_coverage: u8 = if (column < r) roundedCornerCoverage(column, row, r) else if (column >= w -| r) roundedCornerCoverage(w - 1 - column, row, r) else 64;
+            const coverage: u8 = @intCast((@as(u16, edge_coverage) * alpha + 32) / 64);
+            blendPixel(x + column, y + row, value, coverage);
         }
     }
 }
