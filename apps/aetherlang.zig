@@ -2131,7 +2131,9 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 if (rx < width and ry < height) {
                     const draw_w = @min(@as(u64, rw), width - rx);
                     const draw_h = @min(@as(u64, rh), height - ry);
-                    canvas.fillRoundedRect(x + rx, y + ry, draw_w, draw_h, @min(@as(u64, radius), @min(draw_w, draw_h) / 2), color);
+                    const corner = @min(@as(u64, radius), @min(draw_w, draw_h) / 2);
+                    canvas.fillRoundedRect(x + rx, y + ry, draw_w, draw_h, corner, color);
+                    if (draw_w >= 64 and draw_h >= 28) canvas.fillRoundedTopRectAlpha(x + rx + 1, y + ry + 1, draw_w -| 2, @min(@as(u64, 12), draw_h -| 2), corner -| 1, canvas.color(225, 238, 255), if (state.dark_theme) 5 else 8);
                 }
                 pos += 14;
             },
@@ -2328,7 +2330,11 @@ fn drawButton(origin_x: u64, origin_y: u64, clip_w: u64, clip_h: u64, id: u8, bx
     const width = @min(@as(u64, bw), clip_w - left);
     const height = @min(@as(u64, bh), clip_h - top);
     if (width == 0 or height == 0) return;
-    canvas.fillRoundedRect(origin_x + left, origin_y + top, width, height, @min(@as(u64, 5), @min(width, height) / 2), color);
+    const radius = @min(@as(u64, 8), @min(width, height) / 2);
+    canvas.fillRoundedRectAlpha(origin_x + left + 1, origin_y + top + 2, width, height, radius, canvas.color(4, 8, 16), 10);
+    canvas.fillRoundedRect(origin_x + left, origin_y + top, width, height, radius, if (state.dark_theme) canvas.color(88, 118, 164) else canvas.color(187, 209, 239));
+    canvas.fillRoundedRect(origin_x + left + 1, origin_y + top + 1, width -| 2, height -| 2, radius -| 1, color);
+    canvas.fillRoundedTopRectAlpha(origin_x + left + 2, origin_y + top + 2, width -| 4, @min(@as(u64, 10), height -| 2), radius -| 2, canvas.color(255, 255, 255), if (state.dark_theme) 12 else 20);
     const foreground = if (state.dark_theme) canvas.color(255, 255, 255) else canvas.color(24, 30, 40);
     font.drawTextCentered(origin_x + left, origin_y + top, width, height, label[0..@min(label.len, @as(usize, @intCast(width / 6)))], 1, foreground);
     if (activeTask()) |task| {

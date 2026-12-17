@@ -33,7 +33,7 @@ pub var start_menu_open = false;
 pub var screen_locked = false;
 pub var boot_splash_visible = false;
 /// Light is the default; the Personalization settings page can switch this at runtime.
-pub var dark_theme = false;
+pub var dark_theme = true;
 pub var desktop_icon_size: u64 = 44;
 pub var dock_scale_percent: u8 = 100;
 pub var desktop_spacing: u8 = 0;
