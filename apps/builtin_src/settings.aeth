@@ -1,8 +1,8 @@
 app "Settings"
-version "1.3.0"
+version "1.4.0"
 icon 0x62666d
-permissions 0x20
-window 600 440
+permissions 0x24
+window 760 540
 redraw on_event
 
 const ui = @import("ui");
@@ -14,28 +14,64 @@ const background: u32 = 0xf3f4f5;
 const control: u32 = 0xe9eaec;
 
 gfx.clear(background);
-ui.label(24, 24, ink, "Personalization");
+ui.label(24, 20, ink, "Personalization");
 
-ui.roundedPanel(20, 56, 560, 112, 12, surface);
-ui.label(40, 76, ink, "Appearance");
-ui.button(1, 40, 104, 250, 44, control, "Light");
-ui.button(2, 310, 104, 250, 44, control, "Dark");
+ui.roundedPanel(20, 52, 350, 96, 12, surface);
+ui.label(38, 66, ink, "Appearance");
+ui.button(1, 38, 94, 145, 40, control, "Light");
+ui.button(2, 195, 94, 157, 40, control, "Dark");
 
-ui.roundedPanel(20, 182, 560, 112, 12, surface);
-ui.label(40, 202, ink, "Wallpaper fit");
-ui.button(3, 40, 230, 250, 44, control, "Fill");
-ui.button(4, 310, 230, 250, 44, control, "Stretch");
+ui.roundedPanel(382, 52, 358, 96, 12, surface);
+ui.label(400, 66, ink, "Clock format");
+ui.button(17, 400, 94, 150, 40, control, "12-hour");
+ui.button(18, 562, 94, 160, 40, control, "24-hour");
 
-ui.roundedPanel(20, 308, 560, 104, 12, surface);
-ui.label(40, 326, ink, "Desktop icon size");
-ui.button(5, 40, 354, 160, 42, control, "Small");
-ui.button(6, 220, 354, 160, 42, control, "Default");
-ui.button(7, 400, 354, 160, 42, control, "Large");
+ui.roundedPanel(20, 160, 720, 104, 12, surface);
+ui.label(38, 174, ink, "Wallpaper");
+ui.button(3, 38, 202, 205, 42, control, "Fill");
+ui.button(4, 258, 202, 205, 42, control, "Stretch");
+ui.button(8, 478, 202, 244, 42, control, "Choose in Files...");
+
+ui.roundedPanel(20, 276, 350, 104, 12, surface);
+ui.label(38, 290, ink, "Desktop icon size");
+ui.button(5, 38, 318, 100, 42, control, "Small");
+ui.button(6, 145, 318, 105, 42, control, "Default");
+ui.button(7, 257, 318, 95, 42, control, "Large");
+
+ui.roundedPanel(382, 276, 358, 104, 12, surface);
+ui.label(400, 290, ink, "Dock size");
+ui.button(9, 400, 318, 100, 42, control, "Small");
+ui.button(10, 507, 318, 105, 42, control, "Default");
+ui.button(11, 619, 318, 103, 42, control, "Large");
+
+ui.roundedPanel(20, 392, 350, 104, 12, surface);
+ui.label(38, 406, ink, "Desktop icon spacing");
+ui.button(12, 38, 434, 100, 42, control, "Default");
+ui.button(13, 145, 434, 105, 42, control, "Compact");
+ui.button(14, 257, 434, 95, 42, control, "Roomy");
+
+ui.roundedPanel(382, 392, 358, 104, 12, surface);
+ui.label(400, 406, ink, "Cursor size");
+ui.button(15, 400, 434, 100, 42, control, "Small");
+ui.button(16, 507, 434, 105, 42, control, "Default");
+ui.button(19, 619, 434, 103, 42, control, "Large");
 
 ui.themeOnClick(1, "light");
 ui.themeOnClick(2, "dark");
 ui.wallpaperModeOnClick(3, "fill");
 ui.wallpaperModeOnClick(4, "stretch");
+ui.launchOnClick(8, "Files");
 ui.desktopIconSizeOnClick(5, 32);
 ui.desktopIconSizeOnClick(6, 44);
 ui.desktopIconSizeOnClick(7, 56);
+ui.dockSizeOnClick(9, 80);
+ui.dockSizeOnClick(10, 100);
+ui.dockSizeOnClick(11, 120);
+ui.desktopSpacingOnClick(12, 0);
+ui.desktopSpacingOnClick(13, 1);
+ui.desktopSpacingOnClick(14, 2);
+ui.cursorSizeOnClick(15, 29);
+ui.cursorSizeOnClick(16, 34);
+ui.cursorSizeOnClick(19, 39);
+ui.clockFormatOnClick(17, 0);
+ui.clockFormatOnClick(18, 1);

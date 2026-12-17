@@ -4,6 +4,7 @@ const s = @import("../system/state.zig");
 const canvas = @import("canvas.zig");
 const vm = @import("../memory/vm.zig");
 const fat32 = @import("../fs/storage.zig");
+const wallpaper_image = @import("image.zig");
 
 pub const wallpaper = @embedFile("../assets/wallpaper.bmp");
 const Image = struct { width: usize, height: usize, top_down: bool, bpp: usize, offset: usize, stride: usize };
@@ -12,11 +13,13 @@ var wallpaper_width: usize = 0;
 var wallpaper_height: usize = 0;
 pub var wallpaper_stretch = false;
 var cached_wallpaper_stretch: ?bool = null;
+var cached_wallpaper_generation: ?u32 = null;
 var blurred_wallpaper: ?[*]u32 = null;
 var blurred_width: usize = 0;
 var blurred_height: usize = 0;
 var blurred_pages: usize = 0;
 var blurred_wallpaper_stretch: ?bool = null;
+var blurred_generation: u32 = 0;
 var loaded_image: ?[*]u8 = null;
 var loaded_image_len: usize = 0;
 var loaded_image_pages: usize = 0;
@@ -109,6 +112,37 @@ fn pixel(data: []const u8, image: Image, x: usize, y: usize) u32 {
     return canvas.color(data[at + 2], data[at + 1], data[at]);
 }
 
+fn drawPictureWallpaper(cache: [*]u32, width: usize, height: usize, picture: wallpaper_image.Decoded, stretch: bool) void {
+    const image_width = picture.width;
+    const image_height = picture.height;
+    if (image_width == 0 or image_height == 0) return;
+    var draw_width = width;
+    var draw_height = height;
+    var crop_x: usize = 0;
+    var crop_y: usize = 0;
+    if (!stretch) {
+        const scale = @max(@as(f64, @floatFromInt(width)) / @as(f64, @floatFromInt(image_width)), @as(f64, @floatFromInt(height)) / @as(f64, @floatFromInt(image_height)));
+        draw_width = @intFromFloat(@as(f64, @floatFromInt(image_width)) * scale);
+        draw_height = @intFromFloat(@as(f64, @floatFromInt(image_height)) * scale);
+        crop_x = (draw_width -| width) / 2;
+        crop_y = (draw_height -| height) / 2;
+    }
+    const base: [3]u32 = if (s.dark_theme) .{ 18, 20, 24 } else .{ 248, 248, 248 };
+    for (0..height) |y| {
+        const sy = if (stretch) y * image_height / height else (y + crop_y) * image_height / draw_height;
+        for (0..width) |x| {
+            const sx = if (stretch) x * image_width / width else (x + crop_x) * image_width / draw_width;
+            const source = picture.pixels[@min(image_height - 1, sy) * image_width + @min(image_width - 1, sx)];
+            const alpha = source & 0xff;
+            const inverse = 255 - alpha;
+            const red = (((source >> 24) & 0xff) * alpha + base[0] * inverse + 127) / 255;
+            const green = (((source >> 16) & 0xff) * alpha + base[1] * inverse + 127) / 255;
+            const blue = (((source >> 8) & 0xff) * alpha + base[2] * inverse + 127) / 255;
+            cache[y * width + x] = canvas.color(@intCast(red), @intCast(green), @intCast(blue));
+        }
+    }
+}
+
 /// Draw a centered, aspect-preserving image; `cover` fills the rectangle by cropping.
 pub fn drawFit(data: []const u8, x: u64, y: u64, w: u64, h: u64, cover: bool) bool {
     const image = parse(data) orelse return false;
@@ -193,32 +227,38 @@ pub fn drawWallpaper() void {
         wallpaper_height = h;
         cached_wallpaper_stretch = null;
     }
-    if (cached_wallpaper_stretch == null or cached_wallpaper_stretch.? != wallpaper_stretch) {
-        const image = parse(wallpaper) orelse return;
+    const wallpaper_generation = wallpaper_image.desktopWallpaperGeneration();
+    if (cached_wallpaper_stretch == null or cached_wallpaper_stretch.? != wallpaper_stretch or cached_wallpaper_generation == null or cached_wallpaper_generation.? != wallpaper_generation) {
         const cache = wallpaper_cache.?;
-        if (wallpaper_stretch) {
-            for (0..h) |py| {
-                const iy = @min(image.height - 1, py * image.height / h);
-                for (0..w) |px| {
-                    const ix = @min(image.width - 1, px * image.width / w);
-                    cache[py * w + px] = pixel(wallpaper, image, ix, iy);
-                }
-            }
+        if (wallpaper_image.desktopWallpaper()) |chosen| {
+            drawPictureWallpaper(cache, w, h, chosen, wallpaper_stretch);
         } else {
-            const scale = @max(@as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(image.width)), @as(f64, @floatFromInt(h)) / @as(f64, @floatFromInt(image.height)));
-            const dw: usize = @intFromFloat(@as(f64, @floatFromInt(image.width)) * scale);
-            const dh: usize = @intFromFloat(@as(f64, @floatFromInt(image.height)) * scale);
-            const crop_x = (dw -| w) / 2;
-            const crop_y = (dh -| h) / 2;
-            for (0..h) |py| {
-                const iy = @min(image.height - 1, ((py + crop_y) * image.height) / dh);
-                for (0..w) |px| {
-                    const ix = @min(image.width - 1, ((px + crop_x) * image.width) / dw);
-                    cache[py * w + px] = pixel(wallpaper, image, ix, iy);
+            const source = parse(wallpaper) orelse return;
+            if (wallpaper_stretch) {
+                for (0..h) |py| {
+                    const iy = @min(source.height - 1, py * source.height / h);
+                    for (0..w) |px| {
+                        const ix = @min(source.width - 1, px * source.width / w);
+                        cache[py * w + px] = pixel(wallpaper, source, ix, iy);
+                    }
+                }
+            } else {
+                const scale = @max(@as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(source.width)), @as(f64, @floatFromInt(h)) / @as(f64, @floatFromInt(source.height)));
+                const dw: usize = @intFromFloat(@as(f64, @floatFromInt(source.width)) * scale);
+                const dh: usize = @intFromFloat(@as(f64, @floatFromInt(source.height)) * scale);
+                const crop_x = (dw -| w) / 2;
+                const crop_y = (dh -| h) / 2;
+                for (0..h) |py| {
+                    const iy = @min(source.height - 1, ((py + crop_y) * source.height) / dh);
+                    for (0..w) |px| {
+                        const ix = @min(source.width - 1, ((px + crop_x) * source.width) / dw);
+                        cache[py * w + px] = pixel(wallpaper, source, ix, iy);
+                    }
                 }
             }
         }
         cached_wallpaper_stretch = wallpaper_stretch;
+        cached_wallpaper_generation = wallpaper_generation;
     }
     const cache = wallpaper_cache orelse return;
     const stride: usize = @intCast(s.fb.pitch / 4);
@@ -236,7 +276,7 @@ pub fn drawBlurredWallpaper() void {
     const w: usize = @intCast(s.fb.width);
     const h: usize = @intCast(s.fb.height);
     if (w == 0 or h == 0) return;
-    if (blurred_wallpaper == null or blurred_width != w or blurred_height != h or blurred_wallpaper_stretch == null or blurred_wallpaper_stretch.? != wallpaper_stretch) {
+    if (blurred_wallpaper == null or blurred_width != w or blurred_height != h or blurred_wallpaper_stretch == null or blurred_wallpaper_stretch.? != wallpaper_stretch or blurred_generation != wallpaper_image.desktopWallpaperGeneration()) {
         drawWallpaper();
         const original = wallpaper_cache orelse return;
         const count = std.math.mul(usize, w, h) catch return;
@@ -295,6 +335,7 @@ pub fn drawBlurredWallpaper() void {
         blurred_height = h;
         blurred_pages = pages;
         blurred_wallpaper_stretch = wallpaper_stretch;
+        blurred_generation = wallpaper_image.desktopWallpaperGeneration();
     }
     const cache = blurred_wallpaper orelse return;
     const stride: usize = @intCast(s.fb.pitch / 4);

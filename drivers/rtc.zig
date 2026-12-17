@@ -59,6 +59,38 @@ pub fn updateClock() bool {
         if (is_pm) hour += 12;
     }
 
+    writeTwoDigits(&s.clock_date, 0, month);
+    writeTwoDigits(&s.clock_date, 3, day);
+    const full_year: u16 = 2000 + @as(u16, year);
+    s.clock_date[6] = '0' + @as(u8, @intCast(full_year / 1000));
+    s.clock_date[7] = '0' + @as(u8, @intCast(full_year / 100 % 10));
+    s.clock_date[8] = '0' + @as(u8, @intCast(full_year / 10 % 10));
+    s.clock_date[9] = '0' + @as(u8, @intCast(full_year % 10));
+    s.clock_second = second_raw;
+    s.clock_year = full_year;
+    s.clock_month = month;
+    s.clock_day = day;
+    s.clock_hour = hour;
+    s.clock_minute = minute;
+    formatClockTime(hour, minute);
+    s.clock_unix_seconds = unixSeconds(full_year, month, day, hour, minute, if (binary) second_raw else fromBcd(second_raw));
+    s.clock_valid = true;
+    return true;
+}
+
+pub fn setClock24Hour(enabled: bool) void {
+    s.clock_24_hour = enabled;
+    if (s.clock_valid) formatClockTime(s.clock_hour, s.clock_minute);
+}
+
+fn formatClockTime(hour: u8, minute: u8) void {
+    if (s.clock_24_hour) {
+        writeTwoDigits(&s.clock_time, 0, hour);
+        s.clock_time[2] = ':';
+        writeTwoDigits(&s.clock_time, 3, minute);
+        s.clock_time_len = 5;
+        return;
+    }
     var display_hour = hour % 12;
     if (display_hour == 0) display_hour = 12;
     if (display_hour >= 10) {
@@ -79,21 +111,5 @@ pub fn updateClock() bool {
         s.clock_time[6] = 'M';
         s.clock_time_len = 7;
     }
-    writeTwoDigits(&s.clock_date, 0, month);
-    writeTwoDigits(&s.clock_date, 3, day);
-    const full_year: u16 = 2000 + @as(u16, year);
-    s.clock_date[6] = '0' + @as(u8, @intCast(full_year / 1000));
-    s.clock_date[7] = '0' + @as(u8, @intCast(full_year / 100 % 10));
-    s.clock_date[8] = '0' + @as(u8, @intCast(full_year / 10 % 10));
-    s.clock_date[9] = '0' + @as(u8, @intCast(full_year % 10));
-    s.clock_second = second_raw;
-    s.clock_year = full_year;
-    s.clock_month = month;
-    s.clock_day = day;
-    s.clock_hour = hour;
-    s.clock_minute = minute;
-    s.clock_unix_seconds = unixSeconds(full_year, month, day, hour, minute, if (binary) second_raw else fromBcd(second_raw));
-    s.clock_valid = true;
-    return true;
 }
 

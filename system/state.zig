@@ -35,6 +35,10 @@ pub var boot_splash_visible = false;
 /// Light is the default; the Personalization settings page can switch this at runtime.
 pub var dark_theme = false;
 pub var desktop_icon_size: u64 = 44;
+pub var dock_scale_percent: u8 = 100;
+pub var desktop_spacing: u8 = 0;
+pub var cursor_size: u64 = 34;
+pub var clock_24_hour = false;
 pub var dragging = false;
 pub var drag_x: u64 = 0;
 pub var drag_y: u64 = 0;

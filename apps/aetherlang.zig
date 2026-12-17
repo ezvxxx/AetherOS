@@ -10,6 +10,7 @@ const notifications = @import("../system/notifications.zig");
 const smp = @import("../arch/smp.zig");
 const usb = @import("../drivers/usb.zig");
 const wifi = @import("../drivers/wifi.zig");
+const rtc = @import("../drivers/rtc.zig");
 
 pub const max_artifact = 4096;
 pub const system_info_image = @embedFile("builtin/system_info.ath");
@@ -155,6 +156,10 @@ const Op = enum(u8) {
     timer_state_add = 36,
     click_wallpaper_mode = 37,
     click_desktop_icon_size = 38,
+    click_dock_size = 39,
+    click_desktop_spacing = 40,
+    click_clock_format = 41,
+    click_cursor_size = 42,
 };
 
 const Widget = struct { id: u8 = 0, x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 };
@@ -260,6 +265,10 @@ const ui_completions = [_]CompletionDefinition{
     .{ .label = "themeOnClick", .insert_text = "themeOnClick(", .detail = "themeOnClick(buttonId, \"dark\" or \"light\")" },
     .{ .label = "wallpaperModeOnClick", .insert_text = "wallpaperModeOnClick(", .detail = "wallpaperModeOnClick(buttonId, \"fill\" or \"stretch\")" },
     .{ .label = "desktopIconSizeOnClick", .insert_text = "desktopIconSizeOnClick(", .detail = "desktopIconSizeOnClick(buttonId, 32, 44, or 56)" },
+    .{ .label = "dockSizeOnClick", .insert_text = "dockSizeOnClick(", .detail = "dockSizeOnClick(buttonId, 80, 100, or 120)" },
+    .{ .label = "desktopSpacingOnClick", .insert_text = "desktopSpacingOnClick(", .detail = "desktopSpacingOnClick(buttonId, 0, 1, or 2)" },
+    .{ .label = "clockFormatOnClick", .insert_text = "clockFormatOnClick(", .detail = "clockFormatOnClick(buttonId, 0 for 12-hour or 1 for 24-hour)" },
+    .{ .label = "cursorSizeOnClick", .insert_text = "cursorSizeOnClick(", .detail = "cursorSizeOnClick(buttonId, 29, 34, or 39)" },
     .{ .label = "every", .insert_text = "every(", .detail = "every(milliseconds, message) — repeating notification" },
 };
 const os_completions = [_]CompletionDefinition{
@@ -765,6 +774,10 @@ fn mapApi(module: []const u8, method: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, method, "themeOnClick")) return "click_theme";
         if (std.mem.eql(u8, method, "wallpaperModeOnClick")) return "click_wallpaper_mode";
         if (std.mem.eql(u8, method, "desktopIconSizeOnClick")) return "click_desktop_icon_size";
+        if (std.mem.eql(u8, method, "dockSizeOnClick")) return "click_dock_size";
+        if (std.mem.eql(u8, method, "desktopSpacingOnClick")) return "click_desktop_spacing";
+        if (std.mem.eql(u8, method, "clockFormatOnClick")) return "click_clock_format";
+        if (std.mem.eql(u8, method, "cursorSizeOnClick")) return "click_cursor_size";
         if (std.mem.eql(u8, method, "every") or std.mem.eql(u8, method, "repeat")) return "timer_notify";
     } else if (std.mem.eql(u8, module, "os")) {
         if (std.mem.eql(u8, method, "info") or std.mem.eql(u8, method, "systemInfo")) return "sys_info";
@@ -1102,6 +1115,26 @@ fn emitLine(raw_line: []const u8) bool {
         artifact[artifact_len] = @intFromEnum(Op.click_desktop_icon_size);
         artifact[artifact_len + 1] = @intCast(id);
         artifact[artifact_len + 2] = @intCast(size);
+        artifact_len += 3;
+        compile_required_permissions |= permission_theme;
+        return true;
+    }
+    const setting_op: ?Op = if (std.mem.eql(u8, operation, "click_dock_size")) .click_dock_size else if (std.mem.eql(u8, operation, "click_desktop_spacing")) .click_desktop_spacing else if (std.mem.eql(u8, operation, "click_clock_format")) .click_clock_format else if (std.mem.eql(u8, operation, "click_cursor_size")) .click_cursor_size else null;
+    if (setting_op) |op| {
+        const count = arguments(line, method, &args) orelse return false;
+        if (count != 2) return false;
+        const id = number(args[0], 255) orelse return false;
+        const value = number(args[1], 255) orelse return false;
+        const valid = switch (op) {
+            .click_dock_size => value == 80 or value == 100 or value == 120,
+            .click_desktop_spacing, .click_clock_format => value <= 2 and (op != .click_clock_format or value <= 1),
+            .click_cursor_size => value == 29 or value == 34 or value == 39,
+            else => false,
+        };
+        if (!valid or artifact_len + 3 > artifact.len) return false;
+        artifact[artifact_len] = @intFromEnum(op);
+        artifact[artifact_len + 1] = @intCast(id);
+        artifact[artifact_len + 2] = @intCast(value);
         artifact_len += 3;
         compile_required_permissions |= permission_theme;
         return true;
@@ -1519,7 +1552,7 @@ fn instructionEnd(image: []const u8, pos: usize, end: usize) ?usize {
         34 => 7,
         35 => 10,
         36 => 9,
-        37, 38 => 2,
+        37...42 => 2,
         else => return null,
     };
     if (body + body_size > end) return null;
@@ -1572,9 +1605,13 @@ fn imageLayout(image: []const u8) ?ImageLayout {
         if (op == 28) required_permissions |= permission_fs_read;
         if (op == 21) required_permissions |= permission_clipboard;
         if (op == 22) required_permissions |= permission_theme;
-        if (op == @intFromEnum(Op.click_wallpaper_mode) or op == @intFromEnum(Op.click_desktop_icon_size)) required_permissions |= permission_theme;
+        if (op >= @intFromEnum(Op.click_wallpaper_mode) and op <= @intFromEnum(Op.click_cursor_size)) required_permissions |= permission_theme;
         if (op == @intFromEnum(Op.click_wallpaper_mode) and image[pos + 2] > 1) return null;
         if (op == @intFromEnum(Op.click_desktop_icon_size) and image[pos + 2] != 32 and image[pos + 2] != 44 and image[pos + 2] != 56) return null;
+        if (op == @intFromEnum(Op.click_dock_size) and image[pos + 2] != 80 and image[pos + 2] != 100 and image[pos + 2] != 120) return null;
+        if (op == @intFromEnum(Op.click_desktop_spacing) and image[pos + 2] > 2) return null;
+        if (op == @intFromEnum(Op.click_clock_format) and image[pos + 2] > 1) return null;
+        if (op == @intFromEnum(Op.click_cursor_size) and image[pos + 2] != 29 and image[pos + 2] != 34 and image[pos + 2] != 39) return null;
         if (op == 25) required_permissions |= permission_background | permission_notify;
         if (op == @intFromEnum(Op.timer_state_add)) required_permissions |= permission_background;
         if (op == @intFromEnum(Op.branch_state)) {
@@ -1887,6 +1924,14 @@ fn dispatchButton(task: *AppTask, id: u8) RuntimeAction {
             if (hasPermission(task, permission_theme)) _ = bmp.setWallpaperMode(task.artifact[body + 1]);
         } else if (op == @intFromEnum(Op.click_desktop_icon_size) and task.artifact[body] == id) {
             if (hasPermission(task, permission_theme)) state.desktop_icon_size = task.artifact[body + 1];
+        } else if (op == @intFromEnum(Op.click_dock_size) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_theme)) state.dock_scale_percent = task.artifact[body + 1];
+        } else if (op == @intFromEnum(Op.click_desktop_spacing) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_theme)) state.desktop_spacing = task.artifact[body + 1];
+        } else if (op == @intFromEnum(Op.click_clock_format) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_theme)) rtc.setClock24Hour(task.artifact[body + 1] != 0);
+        } else if (op == @intFromEnum(Op.click_cursor_size) and task.artifact[body] == id) {
+            if (hasPermission(task, permission_theme)) state.cursor_size = task.artifact[body + 1];
         } else if ((op == @intFromEnum(Op.state_set_click) or op == @intFromEnum(Op.state_add_click)) and task.artifact[body] == id) {
             const slot = task.artifact[body + 1];
             const value = get32(task.artifact[0..task.artifact_len], body + 2);
@@ -2028,7 +2073,7 @@ pub fn drawPreview(x: u64, y: u64, width: u64, height: u64) void {
                 pos += 9;
             },
             @intFromEnum(Op.state_set_click), @intFromEnum(Op.state_add_click) => pos += 6,
-            @intFromEnum(Op.click_wallpaper_mode), @intFromEnum(Op.click_desktop_icon_size) => pos += 2,
+            @intFromEnum(Op.click_wallpaper_mode), @intFromEnum(Op.click_desktop_icon_size), @intFromEnum(Op.click_dock_size), @intFromEnum(Op.click_desktop_spacing), @intFromEnum(Op.click_clock_format), @intFromEnum(Op.click_cursor_size) => pos += 2,
             @intFromEnum(Op.timer_state_add) => pos += 9,
             @intFromEnum(Op.key_state) => pos += 10,
             @intFromEnum(Op.clear) => {

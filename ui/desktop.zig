@@ -11,6 +11,7 @@ const editor = @import("../shell/editor.zig");
 const browser = @import("browser.zig");
 const acpi = @import("../drivers/acpi.zig");
 const bmp = @import("../graphics/bmp.zig");
+const image_loader = @import("../graphics/image.zig");
 const viewer = @import("../graphics/viewer.zig");
 const media = @import("../graphics/media.zig");
 const game = @import("game.zig");
@@ -32,9 +33,16 @@ const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), 
 const shortcut_capacity = 12;
 const desktop_origin_x: u64 = 24;
 const desktop_origin_y: u64 = 32;
-const desktop_cell_width: u64 = 112;
-const desktop_cell_height: u64 = 96;
 const desktop_item_width: u64 = 96;
+
+fn desktopCellWidth() u64 {
+    return switch (s.desktop_spacing) { 1 => 104, 2 => 128, else => 112 };
+}
+
+fn desktopCellHeight() u64 {
+    return switch (s.desktop_spacing) { 1 => 88, 2 => 112, else => 96 };
+}
+
 const DesktopMenu = enum { none, background, shortcut, desktop_file, explorer_entry, explorer_background, app_picker };
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
@@ -275,7 +283,7 @@ fn refreshDesktopFiles() void {
                 const column = saved[cursor + 65];
                 const row = saved[cursor + 66];
                 if (name_len == entry.name_len and std.mem.eql(u8, entry.name[0..entry.name_len], saved[cursor + 1 ..][0..name_len])) {
-                    const pos = snapToGrid(desktop_origin_x + @as(u64, column) * desktop_cell_width, desktop_origin_y + @as(u64, row) * desktop_cell_height, false);
+                    const pos = snapToGrid(desktop_origin_x + @as(u64, column) * desktopCellWidth(), desktop_origin_y + @as(u64, row) * desktopCellHeight(), false);
                     if (!filePositionTaken(pos.x, pos.y, index)) {
                         desktop_file_positions[index] = .{ .x = pos.x, .y = pos.y };
                         found = true;
@@ -287,12 +295,12 @@ fn refreshDesktopFiles() void {
         if (!found) {
             const max_x = s.fb.width -| desktop_item_width;
             const max_y = s.fb.height -| 132;
-            const columns = (max_x -| desktop_origin_x) / desktop_cell_width + 1;
-            const rows = (max_y -| desktop_origin_y) / desktop_cell_height + 1;
+            const columns = (max_x -| desktop_origin_x) / desktopCellWidth() + 1;
+            const rows = (max_y -| desktop_origin_y) / desktopCellHeight() + 1;
             outer: for (0..@as(usize, @intCast(rows))) |row| {
                 for (0..@as(usize, @intCast(columns))) |column| {
-                    const x = desktop_origin_x + @as(u64, @intCast(column)) * desktop_cell_width;
-                    const y = desktop_origin_y + @as(u64, @intCast(row)) * desktop_cell_height;
+                    const x = desktop_origin_x + @as(u64, @intCast(column)) * desktopCellWidth();
+                    const y = desktop_origin_y + @as(u64, @intCast(row)) * desktopCellHeight();
                     if (!shortcutCellOccupied(x, y, null) and !filePositionTaken(x, y, index)) {
                         desktop_file_positions[index] = .{ .x = x, .y = y };
                         break :outer;
@@ -319,8 +327,8 @@ fn saveDesktopFilePositions() void {
     for (desktop_files[0..desktop_file_count], 0..) |entry, i| {
         data[cursor] = entry.name_len;
         @memcpy(data[cursor + 1 ..][0..entry.name_len], entry.name[0..entry.name_len]);
-        data[cursor + 65] = @intCast((desktop_file_positions[i].x -| desktop_origin_x) / desktop_cell_width);
-        data[cursor + 66] = @intCast((desktop_file_positions[i].y -| desktop_origin_y) / desktop_cell_height);
+        data[cursor + 65] = @intCast((desktop_file_positions[i].x -| desktop_origin_x) / desktopCellWidth());
+        data[cursor + 66] = @intCast((desktop_file_positions[i].y -| desktop_origin_y) / desktopCellHeight());
         cursor += 67;
     }
     _ = fat32.writeFileAt(fat32.rootCluster(), "AETHPOS.DAT", data[0..cursor]);
@@ -365,7 +373,7 @@ pub fn init() void {
             break;
         };
         if (app == null) continue;
-        const pos = snapToGrid(desktop_origin_x + @as(u64, column) * desktop_cell_width, desktop_origin_y + @as(u64, row) * desktop_cell_height, false);
+        const pos = snapToGrid(desktop_origin_x + @as(u64, column) * desktopCellWidth(), desktop_origin_y + @as(u64, row) * desktopCellHeight(), false);
         const available = availableGridPosition(pos.x, pos.y, null) orelse continue;
         shortcuts[shortcut_count] = .{ .app = app.?, .x = available.x, .y = available.y, .name = name, .name_len = @intCast(name_len) };
         shortcut_count += 1;
@@ -383,8 +391,8 @@ fn saveShortcuts() void {
     for (shortcuts[0..shortcut_count]) |item| {
         const offset = length;
         data[offset] = @backingInt(item.app);
-        data[offset + 1] = @intCast((item.x -| desktop_origin_x) / desktop_cell_width);
-        data[offset + 2] = @intCast((item.y -| desktop_origin_y) / desktop_cell_height);
+        data[offset + 1] = @intCast((item.x -| desktop_origin_x) / desktopCellWidth());
+        data[offset + 2] = @intCast((item.y -| desktop_origin_y) / desktopCellHeight());
         data[offset + 3] = item.name_len;
         @memcpy(data[offset + 4 ..][0..item.name_len], item.name[0..item.name_len]);
         length += 4 + item.name_len;
@@ -397,11 +405,11 @@ fn snapToGrid(x: u64, y: u64, nearest: bool) Shortcut {
     const max_y = s.fb.height -| 132;
     const rel_x = x -| desktop_origin_x;
     const rel_y = y -| desktop_origin_y;
-    var column = if (nearest) (rel_x + desktop_cell_width / 2) / desktop_cell_width else rel_x / desktop_cell_width;
-    var row = if (nearest) (rel_y + desktop_cell_height / 2) / desktop_cell_height else rel_y / desktop_cell_height;
-    column = @min(column, (max_x -| desktop_origin_x) / desktop_cell_width);
-    row = @min(row, (max_y -| desktop_origin_y) / desktop_cell_height);
-    return .{ .app = .none, .x = @min(desktop_origin_x + column * desktop_cell_width, max_x), .y = @min(desktop_origin_y + row * desktop_cell_height, max_y) };
+    var column = if (nearest) (rel_x + desktopCellWidth() / 2) / desktopCellWidth() else rel_x / desktopCellWidth();
+    var row = if (nearest) (rel_y + desktopCellHeight() / 2) / desktopCellHeight() else rel_y / desktopCellHeight();
+    column = @min(column, (max_x -| desktop_origin_x) / desktopCellWidth());
+    row = @min(row, (max_y -| desktop_origin_y) / desktopCellHeight());
+    return .{ .app = .none, .x = @min(desktop_origin_x + column * desktopCellWidth(), max_x), .y = @min(desktop_origin_y + row * desktopCellHeight(), max_y) };
 }
 
 fn shortcutCellOccupied(x: u64, y: u64, except: ?usize) bool {
@@ -430,12 +438,12 @@ fn availableGridPosition(preferred_x: u64, preferred_y: u64, except: ?usize) ?Sh
     if (!gridCellOccupied(preferred.x, preferred.y, except)) return preferred;
     const max_x = s.fb.width -| desktop_item_width;
     const max_y = s.fb.height -| 132;
-    const columns = (max_x -| desktop_origin_x) / desktop_cell_width + 1;
-    const rows = (max_y -| desktop_origin_y) / desktop_cell_height + 1;
+    const columns = (max_x -| desktop_origin_x) / desktopCellWidth() + 1;
+    const rows = (max_y -| desktop_origin_y) / desktopCellHeight() + 1;
     for (0..@as(usize, @intCast(rows))) |row| {
         for (0..@as(usize, @intCast(columns))) |column| {
-            const x = desktop_origin_x + @as(u64, @intCast(column)) * desktop_cell_width;
-            const y = desktop_origin_y + @as(u64, @intCast(row)) * desktop_cell_height;
+            const x = desktop_origin_x + @as(u64, @intCast(column)) * desktopCellWidth();
+            const y = desktop_origin_y + @as(u64, @intCast(row)) * desktopCellHeight();
             if (!gridCellOccupied(x, y, except)) return .{ .app = .none, .x = x, .y = y };
         }
     }
@@ -645,7 +653,11 @@ fn isAthFile(entry: fat32.Entry) bool {
 }
 
 fn explorerEntryMenuRows() usize {
-    return if (isAthFile(explorer_target)) 7 else 6;
+    return 6 + @as(usize, @intFromBool(isWallpaperFile(explorer_target))) + @as(usize, @intFromBool(isAthFile(explorer_target)));
+}
+
+fn isWallpaperFile(entry: fat32.Entry) bool {
+    return (entry.attributes & 0x10) == 0 and image_loader.supportsWallpaperName(entry.name[0..entry.name_len]);
 }
 
 fn installAetherApp(entry: fat32.Entry, source_directory: u32) void {
@@ -1765,7 +1777,11 @@ pub fn handleMousePress(x: u64, y: u64) void {
                         refreshFileViews();
                     } else if (row == 5) {
                         openProperties(explorer_target);
-                    } else if (row == 6 and isAthFile(explorer_target)) {
+                    } else if (isWallpaperFile(explorer_target) and row == 6) {
+                        if (image_loader.setDesktopWallpaperFromDisk(explorer_target.name[0..explorer_target.name_len], explorer_target_directory)) {
+                            notifications.show("Wallpaper updated");
+                        } else notifications.show("Could not set wallpaper");
+                    } else if (isAthFile(explorer_target) and row == 6 + @as(usize, @intFromBool(isWallpaperFile(explorer_target)))) {
                         installAetherApp(explorer_target, explorer_target_directory);
                     }
                     desktop_menu = .none;
@@ -1837,28 +1853,28 @@ pub fn handleMousePress(x: u64, y: u64) void {
 
     const dock = dockLayout();
     if (y >= dock.y and x >= dock.x and x < dock.x + dock.w) {
-        if (x >= dock.x + dock.w -| 124) {
+        if (x >= dock.x + dock.w -| dockMetric(124)) {
             quick_settings_open = !quick_settings_open;
             return;
         }
-        if (x < dock.x + 64) {
+        if (x < dock.x + dockMetric(64)) {
             toggleStartMenu();
             return;
         }
-        const app_start = dock.x + 72;
-        if (x >= app_start and x < app_start + 44) {
+        const app_start = dock.x + dockMetric(72);
+        if (x >= app_start and x < app_start + dockMetric(44)) {
             launchApp(.terminal);
             return;
         }
-        if (x >= app_start + 46 and x < app_start + 90) {
+        if (x >= app_start + dockMetric(46) and x < app_start + dockMetric(90)) {
             launchApp(.files);
             return;
         }
-        if (x >= app_start + 92 and x < app_start + 136) {
+        if (x >= app_start + dockMetric(92) and x < app_start + dockMetric(136)) {
             launchApp(.settings);
             return;
         }
-        if (x >= app_start + 138 and x < app_start + 182) {
+        if (x >= app_start + dockMetric(138) and x < app_start + dockMetric(182)) {
             launchApp(.browser);
             return;
         }
@@ -2934,8 +2950,19 @@ fn drawDesktopMenu() void {
     canvas.fillRoundedRect(menu_x + 1, desktop_menu_y + 1, 162, height -| 2, 7, panel);
     switch (desktop_menu) {
         .explorer_entry => {
-            const labels = if (isAthFile(explorer_target)) &[_][]const u8{ "Open", "Rename", "Cut", "Copy", "Delete", "Properties", "Install App" } else &[_][]const u8{ "Open", "Rename", "Cut", "Copy", "Delete", "Properties" };
-            for (labels, 0..) |label, i| font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(i)) * row_h + 9, label, 1, ink);
+            const wallpaper = isWallpaperFile(explorer_target);
+            const is_app = isAthFile(explorer_target);
+            const base_labels = [_][]const u8{ "Open", "Rename", "Cut", "Copy", "Delete", "Properties" };
+            var index: usize = 0;
+            for (base_labels) |label| {
+                font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(index)) * row_h + 9, label, 1, ink);
+                index += 1;
+            }
+            if (wallpaper) {
+                font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(index)) * row_h + 9, "Set as wallpaper", 1, ink);
+                index += 1;
+            }
+            if (is_app) font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(index)) * row_h + 9, "Install App", 1, ink);
         },
         .background => {
             font.drawText(menu_x + 10, desktop_menu_y + 9, "New shortcut", 1, ink);
@@ -3193,30 +3220,34 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
 
 const DockLayout = struct { x: u64, y: u64, w: u64 };
 
+fn dockMetric(value: u64) u64 {
+    return (value * @as(u64, s.dock_scale_percent) + 50) / 100;
+}
+
 fn dockLayout() DockLayout {
-    const width = @min(@as(u64, 456), s.fb.width -| 24);
-    return .{ .x = (s.fb.width -| width) / 2, .y = s.fb.height -| 68, .w = width };
+    const width = @min(dockMetric(456), s.fb.width -| 24);
+    return .{ .x = (s.fb.width -| width) / 2, .y = s.fb.height -| dockMetric(68), .w = width };
 }
 
 pub fn dockHoverState(x: u64, y: u64) u8 {
     if (s.screen_locked) return 0;
     const dock = dockLayout();
-    if (x < dock.x or x >= dock.x + dock.w or y < dock.y or y >= dock.y + 60) return 0;
-    if (x < dock.x + 64) return 1;
-    const app_start = dock.x + 72;
-    if (x >= app_start and x < app_start + 44) return 2;
-    if (x >= app_start + 46 and x < app_start + 90) return 3;
-    if (x >= app_start + 92 and x < app_start + 136) return 4;
-    if (x >= app_start + 138 and x < app_start + 182) return 5;
-    if (x >= dock.x + dock.w -| 124) return 6;
+    if (x < dock.x or x >= dock.x + dock.w or y < dock.y or y >= dock.y + dockMetric(60)) return 0;
+    if (x < dock.x + dockMetric(64)) return 1;
+    const app_start = dock.x + dockMetric(72);
+    if (x >= app_start and x < app_start + dockMetric(44)) return 2;
+    if (x >= app_start + dockMetric(46) and x < app_start + dockMetric(90)) return 3;
+    if (x >= app_start + dockMetric(92) and x < app_start + dockMetric(136)) return 4;
+    if (x >= app_start + dockMetric(138) and x < app_start + dockMetric(182)) return 5;
+    if (x >= dock.x + dock.w -| dockMetric(124)) return 6;
     return 0;
 }
 
 pub fn drawDockRegion() void {
     const dock = dockLayout();
-    const left = dock.x -| 172;
-    const top = dock.y -| 34;
-    const right = @min(dock.x + dock.w + 172, s.fb.width);
+    const left = dock.x -| dockMetric(172);
+    const top = dock.y -| dockMetric(34);
+    const right = @min(dock.x + dock.w + dockMetric(172), s.fb.width);
     const bottom = s.fb.height;
     drawDesktopRegion(left, top, right - left, bottom - top);
     canvas.presentRegion(left, top, right - left, bottom - top);
@@ -3231,49 +3262,49 @@ pub fn drawDock() void {
     const dock = dockLayout();
     const dock_y = dock.y;
     const shell = if (s.dark_theme) canvas.color(25, 29, 39) else canvas.color(245, 247, 251);
-    canvas.fillRoundedRect(dock.x, dock_y, dock.w, 60, 18, panel_edge);
-    canvas.fillRoundedRect(dock.x + 1, dock_y + 1, dock.w -| 2, 58, 17, shell);
-    const start_hovered = s.mouse_x >= dock.x + 9 and s.mouse_x < dock.x + 57 and s.mouse_y >= dock_y + 9 and s.mouse_y < dock_y + 51;
-    canvas.fillRoundedRect(dock.x + 9, dock_y + 9, 48, 42, 12, if (start_hovered or s.start_menu_open) (if (s.dark_theme) canvas.color(52, 62, 81) else canvas.color(220, 228, 242)) else if (s.dark_theme) canvas.color(43, 49, 63) else canvas.color(230, 234, 242));
-    brand.drawLogo(dock.x + 21, dock_y + 18, 24);
-    const app_start = dock.x + 72;
-    const icon_x = [_]u64{ app_start, app_start + 46, app_start + 92, app_start + 138 };
+    canvas.fillRoundedRect(dock.x, dock_y, dock.w, dockMetric(60), dockMetric(18), panel_edge);
+    canvas.fillRoundedRect(dock.x + dockMetric(1), dock_y + dockMetric(1), dock.w -| dockMetric(2), dockMetric(58), dockMetric(17), shell);
+    const start_hovered = s.mouse_x >= dock.x + dockMetric(9) and s.mouse_x < dock.x + dockMetric(57) and s.mouse_y >= dock_y + dockMetric(9) and s.mouse_y < dock_y + dockMetric(51);
+    canvas.fillRoundedRect(dock.x + dockMetric(9), dock_y + dockMetric(9), dockMetric(48), dockMetric(42), dockMetric(12), if (start_hovered or s.start_menu_open) (if (s.dark_theme) canvas.color(52, 62, 81) else canvas.color(220, 228, 242)) else if (s.dark_theme) canvas.color(43, 49, 63) else canvas.color(230, 234, 242));
+    brand.drawLogo(dock.x + dockMetric(21), dock_y + dockMetric(18), dockMetric(24));
+    const app_start = dock.x + dockMetric(72);
+    const icon_x = [_]u64{ app_start, app_start + dockMetric(46), app_start + dockMetric(92), app_start + dockMetric(138) };
     const icon_app = [_]s.App{ .terminal, .files, .settings, .browser };
     for (icon_x, 0..) |x, i| {
         const slot = appSlot(icon_app[i]);
         const running = s.windows[slot].open and !s.windows[slot].minimized;
         const active = s.active_window == @as(i8, @intCast(slot));
-        const hovered = s.mouse_x >= x and s.mouse_x < x + 42 and s.mouse_y >= dock_y + 8 and s.mouse_y < dock_y + 50;
+        const hovered = s.mouse_x >= x and s.mouse_x < x + dockMetric(42) and s.mouse_y >= dock_y + dockMetric(8) and s.mouse_y < dock_y + dockMetric(50);
         const highlighted = hovered or active;
-        canvas.fillRoundedRect(x, dock_y + 8, 42, 42, 12, if (highlighted) (if (s.dark_theme) canvas.color(52, 62, 81) else canvas.color(224, 230, 241)) else shell);
-        drawAppIcon(x + 8, dock_y + 16, 26, icon_app[i], white);
+        canvas.fillRoundedRect(x, dock_y + dockMetric(8), dockMetric(42), dockMetric(42), dockMetric(12), if (highlighted) (if (s.dark_theme) canvas.color(52, 62, 81) else canvas.color(224, 230, 241)) else shell);
+        drawAppIcon(x + dockMetric(8), dock_y + dockMetric(16), dockMetric(26), icon_app[i], white);
         if (running) {
             const indicator_w: u64 = if (active) 12 else 5;
-            canvas.fillRoundedRect(x + (42 -| indicator_w) / 2, dock_y + 54, indicator_w, 3, 2, if (active) accent else muted);
+            canvas.fillRoundedRect(x + (dockMetric(42) -| indicator_w) / 2, dock_y + dockMetric(54), indicator_w, dockMetric(3), dockMetric(2), if (active) accent else muted);
         }
         if (hovered) {
             const label = appTitle(icon_app[i]);
             const tip_w = @as(u64, @intCast(label.len)) * 6 + 18;
-            const tip_x = @max(dock.x + 2, @min(x + 21 -| tip_w / 2, dock.x + dock.w -| tip_w -| 2));
-            canvas.fillRoundedRect(tip_x, dock_y -| 28, tip_w, 22, 6, panel_edge);
-            canvas.fillRoundedRect(tip_x + 1, dock_y -| 27, tip_w -| 2, 20, 5, panel);
-            font.drawTextCentered(tip_x, dock_y -| 23, tip_w, 14, label, 1, white);
+            const tip_x = @max(dock.x + dockMetric(2), @min(x + dockMetric(21) -| tip_w / 2, dock.x + dock.w -| tip_w -| dockMetric(2)));
+            canvas.fillRoundedRect(tip_x, dock_y -| dockMetric(28), tip_w, dockMetric(22), dockMetric(6), panel_edge);
+            canvas.fillRoundedRect(tip_x + dockMetric(1), dock_y -| dockMetric(27), tip_w -| dockMetric(2), dockMetric(20), dockMetric(5), panel);
+            font.drawTextCentered(tip_x, dock_y -| dockMetric(23), tip_w, dockMetric(14), label, 1, white);
         }
     }
 
-    const tray_x = dock.x + dock.w -| 116;
+    const tray_x = dock.x + dock.w -| dockMetric(116);
     const tray_text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(40, 40, 40);
     const tray_muted = if (s.dark_theme) canvas.color(165, 165, 165) else canvas.color(100, 100, 100);
-    const wifi_hovered = s.mouse_x >= tray_x and s.mouse_x < tray_x + 48 and s.mouse_y >= dock_y + 9 and s.mouse_y < dock_y + 49;
-    const volume_hovered = s.mouse_x >= tray_x + 52 and s.mouse_x < tray_x + 106 and s.mouse_y >= dock_y + 9 and s.mouse_y < dock_y + 49;
+    const wifi_hovered = s.mouse_x >= tray_x and s.mouse_x < tray_x + dockMetric(48) and s.mouse_y >= dock_y + dockMetric(9) and s.mouse_y < dock_y + dockMetric(49);
+    const volume_hovered = s.mouse_x >= tray_x + dockMetric(52) and s.mouse_x < tray_x + dockMetric(106) and s.mouse_y >= dock_y + dockMetric(9) and s.mouse_y < dock_y + dockMetric(49);
     const tray_highlight = if (s.dark_theme) canvas.color(58, 65, 80) else canvas.color(220, 226, 237);
-    canvas.fillRoundedRect(tray_x, dock_y + 9, 48, 40, 10, if (quick_settings_open or wifi_hovered) tray_highlight else shell);
-    canvas.fillRoundedRect(tray_x + 52, dock_y + 9, 54, 40, 10, if (quick_settings_open or volume_hovered) tray_highlight else shell);
-    font.drawTextCentered(tray_x, dock_y + 13, 48, 14, "Wi-Fi", 1, tray_text);
-    font.drawTextCentered(tray_x + 52, dock_y + 13, 54, 14, "Volume", 1, tray_text);
+    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(9), dockMetric(48), dockMetric(40), dockMetric(10), if (quick_settings_open or wifi_hovered) tray_highlight else shell);
+    canvas.fillRoundedRect(tray_x + dockMetric(52), dock_y + dockMetric(9), dockMetric(54), dockMetric(40), dockMetric(10), if (quick_settings_open or volume_hovered) tray_highlight else shell);
+    font.drawTextCentered(tray_x, dock_y + dockMetric(13), dockMetric(48), dockMetric(14), "Wi-Fi", 1, tray_text);
+    font.drawTextCentered(tray_x + dockMetric(52), dock_y + dockMetric(13), dockMetric(54), dockMetric(14), "Volume", 1, tray_text);
     var volume_label: [5]u8 = undefined;
     const volume_text = std.fmt.bufPrint(&volume_label, "{d}%", .{audio.volume()}) catch "--%";
-    font.drawTextCentered(tray_x + 52, dock_y + 31, 54, 12, volume_text, 1, tray_muted);
+    font.drawTextCentered(tray_x + dockMetric(52), dock_y + dockMetric(31), dockMetric(54), dockMetric(12), volume_text, 1, tray_muted);
 
     if (quick_settings_open) drawQuickSettings();
 

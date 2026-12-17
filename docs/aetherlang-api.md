@@ -87,6 +87,10 @@ Coordinates are relative to the app content area. Colors are `0xRRGGBB`. Drawing
 | `themeOnClick(id, "light" or "dark")` | Change the desktop theme |
 | `wallpaperModeOnClick(id, "fill" or "stretch")` | Choose crop-to-fill or stretch wallpaper scaling |
 | `desktopIconSizeOnClick(id, 32, 44, or 56)` | Set desktop shortcut icon size |
+| `dockSizeOnClick(id, 80, 100, or 120)` | Set dock scale percentage |
+| `desktopSpacingOnClick(id, 0, 1, or 2)` | Set default, compact, or roomy desktop grid spacing |
+| `clockFormatOnClick(id, 0 or 1)` | Set 12-hour or 24-hour clock format |
+| `cursorSizeOnClick(id, 29, 34, or 39)` | Set cursor size |
 | `every(milliseconds, message)` | Repeating notification timer; 1 second to 24 hours |
 
 For an action to fire, its action ID must match an interactive button ID. A text field captures typed ASCII, Backspace, and Escape. Click actions run in the kernel event loop; they do not start threads.

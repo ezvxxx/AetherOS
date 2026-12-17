@@ -9,6 +9,7 @@ var cursor_light_image: ?media.Picture = null;
 var cursor_drawn = false;
 var cursor_x: u64 = 0;
 var cursor_y: u64 = 0;
+var cursor_drawn_size: u64 = 34;
 pub const Clip = struct { left: u64, top: u64, right: u64, bottom: u64 };
 var clip: ?Clip = null;
 
@@ -95,7 +96,7 @@ pub fn presentRegion(x: u64, y: u64, width: u64, height: u64) void {
         const offset = @as(usize, @intCast(row)) * stride + left_i;
         @memcpy(destination[offset .. offset + copy_width], source[offset .. offset + copy_width]);
     }
-    if (cursor_drawn and cursor_x < right and cursor_x +| cursor_width > x and cursor_y < bottom and cursor_y +| cursor_height > y) {
+    if (cursor_drawn and cursor_x < right and cursor_x +| cursor_drawn_size > x and cursor_y < bottom and cursor_y +| cursor_drawn_size > y) {
         cursor_drawn = false;
         presentCursor();
     }
@@ -115,14 +116,14 @@ pub fn presentCursor() void {
         const left = cursor_x;
         const top = cursor_y;
         var row: u64 = top;
-        while (row < @min(top +| cursor_height, s.fb.height)) : (row += 1) {
+        while (row < @min(top +| cursor_drawn_size, s.fb.height)) : (row += 1) {
             var col: u64 = left;
-            while (col < @min(left +| cursor_width, s.fb.width)) : (col += 1) {
+            while (col < @min(left +| cursor_drawn_size, s.fb.width)) : (col += 1) {
                 const index = @as(usize, @intCast(row)) * stride + @as(usize, @intCast(col));
                 destination[index] = source[index];
             }
         }
-        gpu.flush(left, top, cursor_width, cursor_height);
+        gpu.flush(left, top, cursor_drawn_size, cursor_drawn_size);
     }
     const saved_pixels = s.pixels;
     s.pixels = destination;
@@ -130,8 +131,9 @@ pub fn presentCursor() void {
     s.pixels = saved_pixels;
     cursor_x = s.mouse_x;
     cursor_y = s.mouse_y;
+    cursor_drawn_size = cursorSize();
     cursor_drawn = true;
-    gpu.flush(cursor_x, cursor_y, cursor_width, cursor_height);
+    gpu.flush(cursor_x, cursor_y, cursor_drawn_size, cursor_drawn_size);
 }
 
 pub fn component(value: u8, size: u8, shift: u8) u32 {
@@ -271,20 +273,21 @@ pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u3
 
 pub fn drawMouseCursor() void {
     if (drawSvgCursor()) return;
+    const size = cursorSize();
     const outline = if (s.dark_theme) color(255, 255, 255) else color(0, 0, 0);
     const fill = if (s.dark_theme) color(0, 0, 0) else color(255, 255, 255);
     var y: u64 = 0;
-    while (y < cursor_height) : (y += 1) {
+    while (y < size) : (y += 1) {
         var x: u64 = 0;
-        while (x < cursor_width) : (x += 1) {
+        while (x < size) : (x += 1) {
             const outline_coverage = cursorPolygonCoverage(&cursor_outline, x, y);
             if (outline_coverage != 0) blendPixel(s.mouse_x +| x, s.mouse_y +| y, outline, outline_coverage);
         }
     }
     y = 0;
-    while (y < cursor_height) : (y += 1) {
+    while (y < size) : (y += 1) {
         var x: u64 = 0;
-        while (x < cursor_width) : (x += 1) {
+        while (x < size) : (x += 1) {
             const fill_coverage = cursorPolygonCoverage(&cursor_fill, x, y);
             if (fill_coverage != 0) blendPixel(s.mouse_x +| x, s.mouse_y +| y, fill, fill_coverage);
         }
@@ -298,26 +301,35 @@ fn drawSvgCursor() bool {
         if (cursor_light_image == null) cursor_light_image = svg.rasterize(@embedFile("../assets/cursor-light.svg"));
     }
     const picture = (if (s.dark_theme) cursor_dark_image else cursor_light_image) orelse return false;
-    const output_size: usize = @intCast(cursor_width);
-    if (picture.width < output_size * 4 or picture.height < output_size * 4) return false;
+    const output_size: usize = @intCast(cursorSize());
+    if (picture.width < output_size or picture.height < output_size) return false;
     var y: usize = 0;
     while (y < output_size) : (y += 1) {
+        const source_y0 = y * picture.height / output_size;
+        const source_y1 = (y + 1) * picture.height / output_size;
         var x: usize = 0;
         while (x < output_size) : (x += 1) {
+            const source_x0 = x * picture.width / output_size;
+            const source_x1 = (x + 1) * picture.width / output_size;
             var alpha_sum: u32 = 0;
             var red_sum: u32 = 0;
             var green_sum: u32 = 0;
             var blue_sum: u32 = 0;
-            for (0..4) |sy| for (0..4) |sx| {
-                const pixel = picture.pixels[(y * 4 + sy) * picture.width + x * 4 + sx];
-                const alpha = pixel & 0xff;
-                alpha_sum += alpha;
-                red_sum += ((pixel >> 24) & 0xff) * alpha;
-                green_sum += ((pixel >> 16) & 0xff) * alpha;
-                blue_sum += ((pixel >> 8) & 0xff) * alpha;
-            };
+            var sample_count: u32 = 0;
+            var sy = source_y0;
+            while (sy < source_y1) : (sy += 1) {
+                var sx = source_x0;
+                while (sx < source_x1) : (sx += 1) {
+                    const pixel = picture.pixels[sy * picture.width + sx];
+                    const alpha = pixel & 0xff;
+                    alpha_sum += alpha;
+                    red_sum += ((pixel >> 24) & 0xff) * alpha;
+                    green_sum += ((pixel >> 16) & 0xff) * alpha;
+                    blue_sum += ((pixel >> 8) & 0xff) * alpha;
+                    sample_count += 1;
+                }
+            }
             if (alpha_sum == 0) continue;
-            const sample_count: u32 = 16;
             const alpha: u8 = @intCast((alpha_sum + sample_count / 2) / sample_count);
             const red: u8 = @intCast(@min(255, (red_sum + alpha_sum / 2) / alpha_sum));
             const green: u8 = @intCast(@min(255, (green_sum + alpha_sum / 2) / alpha_sum));
@@ -331,8 +343,12 @@ fn drawSvgCursor() bool {
     return true;
 }
 
-const cursor_width: u64 = 34;
-const cursor_height: u64 = 34;
+fn cursorSize() u64 {
+    return switch (s.cursor_size) {
+        29, 34, 39 => s.cursor_size,
+        else => 34,
+    };
+}
 const CursorPoint = [2]i16;
 // Cursor geometry is stored in 1/16-pixel coordinates, then rasterized with
 // 8x supersampling to keep the black outline and white interior smooth.
