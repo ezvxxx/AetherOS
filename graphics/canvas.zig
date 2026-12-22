@@ -175,6 +175,30 @@ pub fn fillRect(x: u64, y: u64, w: u64, h: u64, value: u32) void {
     }
 }
 
+/// Blend a solid translucent strip or panel over the current frame (opacity 0..64).
+pub fn fillRectAlpha(x: u64, y: u64, w: u64, h: u64, value: u32, opacity: u8) void {
+    if (x >= s.fb.width or y >= s.fb.height or w == 0 or h == 0 or opacity == 0) return;
+    const alpha = @min(opacity, 64);
+    const bounds = clipBounds();
+    const left = @max(x, bounds.left);
+    const top = @max(y, bounds.top);
+    const right = @min(x +| w, bounds.right);
+    const bottom = @min(y +| h, bounds.bottom);
+    if (left >= right or top >= bottom) return;
+    const stride: usize = @intCast(s.fb.pitch / 4);
+    var row = top;
+    while (row < bottom) : (row += 1) {
+        var col = left;
+        while (col < right) : (col += 1) {
+            const index = @as(usize, @intCast(row)) * stride + @as(usize, @intCast(col));
+            const destination = s.pixels[index];
+            s.pixels[index] = blendComponent(value, destination, alpha, s.fb.red_mask_size, s.fb.red_mask_shift) |
+                blendComponent(value, destination, alpha, s.fb.green_mask_size, s.fb.green_mask_shift) |
+                blendComponent(value, destination, alpha, s.fb.blue_mask_size, s.fb.blue_mask_shift);
+        }
+    }
+}
+
 fn roundedInset(row: u64, radius: u64) u64 {
     if (radius == 0 or row >= radius) return 0;
     const dy = radius - row;
@@ -243,65 +267,6 @@ pub fn fillRoundedRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32) 
             const coverage = roundedCornerCoverage(column, corner_row, r);
             blendPixel(x + column, y + row, value, coverage);
             blendPixel(x + w - 1 - column, y + row, value, coverage);
-        }
-    }
-}
-
-/// Blend a translucent rounded panel over the current framebuffer.
-/// Coverage is 0..64 to match the antialiased rasterizer.
-pub fn fillRoundedRectAlpha(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32, opacity: u8) void {
-    if (w == 0 or h == 0 or opacity == 0) return;
-    const alpha = @min(opacity, 64);
-    const r = @min(radius, @min(w / 2, h / 2));
-    const bounds = clipBounds();
-    const left = @max(x, bounds.left);
-    const top = @max(y, bounds.top);
-    const right = @min(x +| w, bounds.right);
-    const bottom = @min(y +| h, bounds.bottom);
-    if (left >= right or top >= bottom) return;
-    const stride: usize = @intCast(s.fb.pitch / 4);
-    var py = top;
-    while (py < bottom) : (py += 1) {
-        const row = py - y;
-        const corner_row = if (row < r) row else if (row >= h -| r) h - 1 - row else r;
-        var px = left;
-        while (px < right) : (px += 1) {
-            const col = px - x;
-            const edge: u8 = if (r == 0) 64 else if (col < r and row < r) roundedCornerCoverage(col, corner_row, r) else if (col >= w -| r and row < r) roundedCornerCoverage(w - 1 - col, corner_row, r) else if (col < r and row >= h -| r) roundedCornerCoverage(col, corner_row, r) else if (col >= w -| r and row >= h -| r) roundedCornerCoverage(w - 1 - col, corner_row, r) else 64;
-            const coverage: u8 = @intCast((@as(u16, edge) * alpha + 32) / 64);
-            const index = @as(usize, @intCast(py)) * stride + @as(usize, @intCast(px));
-            const destination = s.pixels[index];
-            s.pixels[index] = blendComponent(value, destination, coverage, s.fb.red_mask_size, s.fb.red_mask_shift) |
-                blendComponent(value, destination, coverage, s.fb.green_mask_size, s.fb.green_mask_shift) |
-                blendComponent(value, destination, coverage, s.fb.blue_mask_size, s.fb.blue_mask_shift);
-        }
-    }
-}
-
-pub fn fillRoundedTopRectAlpha(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u32, opacity: u8) void {
-    if (w == 0 or h == 0 or opacity == 0) return;
-    const alpha = @min(opacity, 64);
-    const r = @min(radius, @min(w / 2, h));
-    const bounds = clipBounds();
-    const left = @max(x, bounds.left);
-    const top = @max(y, bounds.top);
-    const right = @min(x +| w, bounds.right);
-    const bottom = @min(y +| h, bounds.bottom);
-    if (left >= right or top >= bottom) return;
-    const stride: usize = @intCast(s.fb.pitch / 4);
-    var py = top;
-    while (py < bottom) : (py += 1) {
-        const row = py - y;
-        var px = left;
-        while (px < right) : (px += 1) {
-            const col = px - x;
-            const edge: u8 = if (r != 0 and row < r and col < r) roundedCornerCoverage(col, row, r) else if (r != 0 and row < r and col >= w -| r) roundedCornerCoverage(w - 1 - col, row, r) else 64;
-            const coverage: u8 = @intCast((@as(u16, edge) * alpha + 32) / 64);
-            const index = @as(usize, @intCast(py)) * stride + @as(usize, @intCast(px));
-            const destination = s.pixels[index];
-            s.pixels[index] = blendComponent(value, destination, coverage, s.fb.red_mask_size, s.fb.red_mask_shift) |
-                blendComponent(value, destination, coverage, s.fb.green_mask_size, s.fb.green_mask_shift) |
-                blendComponent(value, destination, coverage, s.fb.blue_mask_size, s.fb.blue_mask_shift);
         }
     }
 }

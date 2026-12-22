@@ -1486,15 +1486,13 @@ pub fn drawTaskSwitcher() void {
     const card_h: u64 = 112;
     const x = if (s.fb.width > card_w) s.fb.width / 2 - card_w / 2 else 4;
     const y = if (s.fb.height > card_h) s.fb.height / 2 - card_h / 2 else 44;
-    const panel_edge = if (s.dark_theme) canvas.color(75, 104, 146) else canvas.color(174, 198, 230);
-    const tile = if (s.dark_theme) canvas.color(49, 69, 99) else canvas.color(206, 224, 249);
-    const selected_tile = if (s.dark_theme) canvas.color(61, 100, 153) else canvas.color(178, 210, 249);
+    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(250, 250, 250);
+    const tile = if (s.dark_theme) canvas.color(43, 43, 45) else canvas.color(238, 238, 238);
+    const selected_tile = if (s.dark_theme) canvas.color(72, 72, 74) else canvas.color(220, 220, 220);
     const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(28, 28, 28);
     const muted = if (s.dark_theme) canvas.color(165, 165, 165) else canvas.color(105, 105, 105);
-    const accent = if (s.dark_theme) canvas.color(105, 198, 255) else canvas.color(45, 113, 224);
-    canvas.fillRoundedRect(x, y, @min(card_w, s.fb.width -| x), @min(card_h, s.fb.height -| y), 12, panel_edge);
-    canvas.fillRoundedRectAlpha(x + 1, y + 1, @min(card_w, s.fb.width -| x) -| 2, @min(card_h, s.fb.height -| y) -| 2, 11, if (s.dark_theme) canvas.color(17, 29, 48) else canvas.color(226, 237, 252), 55);
-    canvas.fillRoundedRectAlpha(x + 4, y + 3, card_w -| 8, 3, 2, if (s.dark_theme) canvas.color(155, 194, 249) else canvas.color(255, 255, 255), 22);
+    const accent = if (s.dark_theme) canvas.color(205, 205, 205) else canvas.color(55, 55, 55);
+    canvas.fillRoundedRect(x, y, @min(card_w, s.fb.width -| x), @min(card_h, s.fb.height -| y), 12, panel);
     font.drawText(x + 14, y + 12, "Switch window", 1, accent);
     for (s.windows, 0..) |win, index| {
         if (!win.open) continue;
@@ -1502,7 +1500,7 @@ pub fn drawTaskSwitcher() void {
         const tile_w = cell_w -| 6;
         const tile_x = x + 12 + @as(u64, index) * cell_w;
         const selected = s.task_switcher_window == @as(i8, @intCast(index));
-        canvas.fillRoundedRectAlpha(tile_x, y + 34, tile_w, 60, 9, if (selected) selected_tile else tile, if (selected) 44 else 27);
+        canvas.fillRoundedRect(tile_x, y + 34, tile_w, 60, 7, if (selected) selected_tile else tile);
         if (selected) canvas.fillRoundedRect(tile_x + 8, y + 90, tile_w -| 16, 3, 2, accent);
         drawAppIcon(tile_x + tile_w / 2 -| 12, y + 40, 24, win.app, ink);
         font.drawTextCentered(tile_x + 3, y + 68, tile_w -| 6, 12, appTitle(win.app), 1, ink);
@@ -1650,6 +1648,24 @@ pub fn handleMousePress(x: u64, y: u64) void {
         const avatar_y = lockAvatarY();
         if (x >= s.fb.width / 2 -| 110 and x < s.fb.width / 2 + 110 and y >= avatar_y -| 12 and y < avatar_y + 125) unlockScreen();
         return;
+    }
+    if (s.task_switcher_open) {
+        const card_w: u64 = @min(840, s.fb.width -| 8);
+        const card_h: u64 = 112;
+        const switch_x = if (s.fb.width > card_w) s.fb.width / 2 - card_w / 2 else 4;
+        const switch_y = if (s.fb.height > card_h) s.fb.height / 2 - card_h / 2 else 44;
+        const cell_w = (card_w -| 24) / s.windows.len;
+        for (s.windows, 0..) |win, index| {
+            if (!win.open) continue;
+            const tile_x = switch_x + 12 + @as(u64, @intCast(index)) * cell_w;
+            if (x >= tile_x and x < tile_x + cell_w -| 6 and y >= switch_y + 34 and y < switch_y + 94) {
+                s.task_switcher_window = @intCast(index);
+                commitTaskSwitcher();
+                return;
+            }
+        }
+        s.task_switcher_open = false;
+        s.task_switcher_window = -1;
     }
     if (zip_tool.passwordPromptActive()) {
         const dialog_x = s.fb.width / 2 -| 160;
@@ -1854,31 +1870,23 @@ pub fn handleMousePress(x: u64, y: u64) void {
     }
 
     const dock = dockLayout();
-    if (y >= dock.y and y < dock.y + dockMetric(52) and x >= dock.x and x < dock.x + dock.w) {
-        if (x >= dock.x + dock.w -| dockMetric(100)) {
+    if (y >= dock.y and y < s.fb.height) {
+        if (x >= taskbarTrayX()) {
             quick_settings_open = !quick_settings_open;
             return;
         }
-        if (x < dock.x + dockMetric(48)) {
+        const center_x = taskbarCenterX();
+        if (x >= center_x and x < center_x + dockMetric(36)) {
             toggleStartMenu();
             return;
         }
-        const app_start = dock.x + dockMetric(52);
-        if (x >= app_start and x < app_start + dockMetric(36)) {
-            launchApp(.terminal);
-            return;
-        }
-        if (x >= app_start + dockMetric(40) and x < app_start + dockMetric(76)) {
-            launchApp(.files);
-            return;
-        }
-        if (x >= app_start + dockMetric(80) and x < app_start + dockMetric(116)) {
-            launchApp(.settings);
-            return;
-        }
-        if (x >= app_start + dockMetric(120) and x < app_start + dockMetric(156)) {
-            launchApp(.browser);
-            return;
+        const app_start = taskbarAppsX();
+        for (taskbar_apps, 0..) |app, index| {
+            const app_x = app_start + @as(u64, @intCast(index)) * dockMetric(44);
+            if (x >= app_x and x < app_x + dockMetric(36)) {
+                launchApp(app);
+                return;
+            }
         }
     }
 
@@ -2236,23 +2244,14 @@ pub fn drawWindow(index: usize) void {
     if (win.x >= bounds.right or win.y >= bounds.bottom or win.x +| win.w <= bounds.left or win.y +| win.h <= bounds.top) return;
     const is_files = win.app == .files;
     const panel = if (is_files and s.dark_theme) canvas.color(27, 30, 39) else if (s.dark_theme) canvas.color(27, 27, 29) else canvas.color(250, 250, 250);
-    const focused = s.active_window == @as(i8, @intCast(index));
-    const title = if (s.dark_theme) (if (focused) canvas.color(21, 37, 60) else canvas.color(24, 31, 46)) else (if (focused) canvas.color(223, 234, 249) else canvas.color(235, 241, 250));
-    const border = if (s.dark_theme) (if (focused) canvas.color(94, 126, 169) else canvas.color(62, 80, 107)) else (if (focused) canvas.color(149, 177, 216) else canvas.color(188, 202, 224));
+    const title = if (is_files and s.dark_theme) canvas.color(34, 38, 49) else if (s.dark_theme) (if (s.active_window == @as(i8, @intCast(index))) canvas.color(48, 48, 50) else canvas.color(34, 34, 36)) else (if (s.active_window == @as(i8, @intCast(index))) canvas.color(232, 232, 232) else canvas.color(242, 242, 242));
+    const border = if (is_files and s.dark_theme) canvas.color(75, 82, 98) else if (s.dark_theme) canvas.color(78, 78, 80) else canvas.color(205, 205, 205);
     const text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(32, 32, 32);
     const muted = if (s.dark_theme) canvas.color(158, 158, 158) else canvas.color(95, 95, 95);
     const accent = if (s.dark_theme) canvas.color(205, 205, 205) else canvas.color(55, 55, 55);
-    canvas.fillRoundedRectAlpha(win.x + 3, win.y + 5, win.w, win.h, 12, canvas.color(2, 5, 12), if (focused) 18 else 11);
-    canvas.fillRoundedRect(win.x, win.y, win.w, win.h, 12, border);
-    canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, 11, panel);
-    canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, 10, title);
-    canvas.fillRoundedTopRectAlpha(win.x + 1, win.y + 1, win.w -| 2, 29, 10, if (s.dark_theme) canvas.color(76, 116, 170) else canvas.color(255, 255, 255), if (focused) 12 else 7);
-    const stripe_y = win.y + 29;
-    const stripe_w = @max(@as(u64, 1), (win.w -| 2) / 4);
-    canvas.fillRect(win.x + 1, stripe_y, stripe_w, 1, canvas.color(71, 211, 255));
-    canvas.fillRect(win.x + 1 + stripe_w, stripe_y, stripe_w, 1, canvas.color(113, 151, 255));
-    canvas.fillRect(win.x + 1 + stripe_w * 2, stripe_y, stripe_w, 1, canvas.color(176, 120, 255));
-    canvas.fillRect(win.x + 1 + stripe_w * 3, stripe_y, win.w -| 2 -| stripe_w * 3, 1, canvas.color(255, 117, 194));
+    canvas.fillRoundedRect(win.x, win.y, win.w, win.h, if (is_files) 10 else 6, border);
+    canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, if (is_files) 9 else 5, panel);
+    canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, if (is_files) 8 else 5, title);
     canvas.fillRoundedRect(win.x + 12, win.y + 9, 12, 12, 6, canvas.color(255, 95, 86));
     canvas.fillRoundedRect(win.x + 30, win.y + 9, 12, 12, 6, canvas.color(255, 189, 46));
     canvas.fillRoundedRect(win.x + 48, win.y + 9, 12, 12, 6, canvas.color(39, 201, 63));
@@ -2943,6 +2942,8 @@ fn drawDesktopMenu() void {
         drawPropertiesDialog();
         return;
     }
+    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(252, 252, 252);
+    const edge = if (s.dark_theme) canvas.color(77, 77, 79) else canvas.color(202, 202, 202);
     const ink = if (s.dark_theme) canvas.color(231, 231, 231) else canvas.color(36, 36, 36);
     const row_h: u64 = if (desktop_menu == .app_picker) 24 else 30;
     const rows: usize = switch (desktop_menu) {
@@ -2955,7 +2956,8 @@ fn drawDesktopMenu() void {
         .none => 0,
     };
     const height = @as(u64, @intCast(rows)) * row_h;
-    drawGlassPanel(menu_x, desktop_menu_y, 164, height, 9);
+    canvas.fillRoundedRect(menu_x, desktop_menu_y, 164, height, 8, edge);
+    canvas.fillRoundedRect(menu_x + 1, desktop_menu_y + 1, 162, height -| 2, 7, panel);
     switch (desktop_menu) {
         .explorer_entry => {
             const wallpaper = isWallpaperFile(explorer_target);
@@ -3004,23 +3006,16 @@ fn drawDesktopMenu() void {
     drawZipPasswordDialog();
 }
 
-fn drawGlassPanel(x: u64, y: u64, width: u64, height: u64, radius: u64) void {
-    const edge = if (s.dark_theme) canvas.color(75, 104, 146) else canvas.color(174, 198, 230);
-    const glass = if (s.dark_theme) canvas.color(17, 29, 48) else canvas.color(226, 237, 252);
-    const sheen = if (s.dark_theme) canvas.color(155, 194, 249) else canvas.color(255, 255, 255);
-    canvas.fillRoundedRectAlpha(x + 3, y + 4, width, height, radius + 2, canvas.color(1, 4, 11), 16);
-    canvas.fillRoundedRect(x, y, width, height, radius, edge);
-    canvas.fillRoundedRectAlpha(x + 1, y + 1, width -| 2, height -| 2, radius -| 1, glass, 56);
-    canvas.fillRoundedRectAlpha(x + 4, y + 3, width -| 8, @min(@as(u64, 4), height -| 3), radius -| 2, sheen, 21);
-}
-
 fn drawPropertiesDialog() void {
     if (!properties_open or properties_entry == null) return;
     const entry = properties_entry.?;
+    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(252, 252, 252);
+    const edge = if (s.dark_theme) canvas.color(77, 77, 79) else canvas.color(202, 202, 202);
     const ink = if (s.dark_theme) canvas.color(231, 231, 231) else canvas.color(36, 36, 36);
     const x = s.fb.width / 2 -| 150;
     const y: u64 = 90;
-    drawGlassPanel(x, y, 300, 140, 11);
+    canvas.fillRoundedRect(x, y, 300, 140, 9, edge);
+    canvas.fillRoundedRect(x + 1, y + 1, 298, 138, 8, panel);
     font.drawText(x + 14, y + 12, "Properties", 1, ink);
     font.drawText(x + 14, y + 38, entry.name[0..entry.name_len], 1, ink);
     font.drawText(x + 14, y + 62, if ((entry.attributes & 0x10) != 0) "Type: Folder" else "Type: File", 1, ink);
@@ -3032,9 +3027,12 @@ fn drawZipPasswordDialog() void {
     if (!zip_tool.passwordPromptActive()) return;
     const x = s.fb.width / 2 -| 160;
     const y: u64 = 72;
+    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(252, 252, 252);
+    const edge = if (s.dark_theme) canvas.color(100, 100, 102) else canvas.color(190, 190, 190);
     const ink = if (s.dark_theme) canvas.color(231, 231, 231) else canvas.color(36, 36, 36);
     const muted = if (s.dark_theme) canvas.color(155, 155, 158) else canvas.color(100, 100, 100);
-    drawGlassPanel(x, y, 320, 108, 11);
+    canvas.fillRoundedRect(x, y, 320, 108, 9, edge);
+    canvas.fillRoundedRect(x + 1, y + 1, 318, 106, 8, panel);
     font.drawText(x + 12, y + 12, zip_tool.passwordPromptTitle(), 1, ink);
     canvas.fillRoundedRect(x + 10, y + 36, 300, 28, 5, if (s.dark_theme) canvas.color(16, 16, 16) else canvas.color(255, 255, 255));
     const star_count = @min(zip_tool.passwordPromptLength(), 40);
@@ -3047,11 +3045,14 @@ fn drawZipPasswordDialog() void {
 
 fn drawRenameDialog() void {
     if (renaming_file) return;
+    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(252, 252, 252);
     const ink = if (s.dark_theme) canvas.color(231, 231, 231) else canvas.color(36, 36, 36);
     if (shortcutRenameActive()) {
         const dialog_x = s.fb.width / 2 -| 160;
         const dialog_y: u64 = 72;
-        drawGlassPanel(dialog_x, dialog_y, 320, 72, 11);
+        const dialog_edge = if (s.dark_theme) canvas.color(100, 100, 102) else canvas.color(190, 190, 190);
+        canvas.fillRoundedRect(dialog_x, dialog_y, 320, 72, 9, dialog_edge);
+        canvas.fillRoundedRect(dialog_x + 1, dialog_y + 1, 318, 70, 8, panel);
         font.drawText(dialog_x + 12, dialog_y + 10, if (renaming_file) "Rename  (Enter saves, Esc cancels)" else "Rename shortcut  (Enter saves, Esc cancels)", 1, ink);
         canvas.fillRoundedRect(dialog_x + 10, dialog_y + 34, 300, 26, 5, if (s.dark_theme) canvas.color(16, 16, 16) else canvas.color(255, 255, 255));
         const visible_start = rename_len -| 44;
@@ -3228,93 +3229,128 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
 }
 
 const DockLayout = struct { x: u64, y: u64, w: u64 };
+const taskbar_apps = [_]s.App{ .files, .browser, .terminal, .settings, .editor, .image_viewer };
 
 fn dockMetric(value: u64) u64 {
     return (value * @as(u64, s.dock_scale_percent) + 50) / 100;
 }
 
 fn dockLayout() DockLayout {
-    const width = @min(dockMetric(390), s.fb.width -| 24);
-    return .{ .x = (s.fb.width -| width) / 2, .y = s.fb.height -| dockMetric(58), .w = width };
+    const height = dockMetric(48);
+    return .{ .x = 0, .y = s.fb.height -| height, .w = s.fb.width };
+}
+
+fn taskbarCenterX() u64 {
+    return dockMetric(12);
+}
+
+fn taskbarSearchX() u64 {
+    return taskbarCenterX() + dockMetric(44);
+}
+
+fn taskbarViewX() u64 {
+    return taskbarCenterX() + dockMetric(272);
+}
+
+fn taskbarAppsX() u64 {
+    return s.fb.width / 2 -| dockMetric(132);
+}
+
+fn taskbarTrayX() u64 {
+    return s.fb.width -| dockMetric(258);
 }
 
 pub fn dockHoverState(x: u64, y: u64) u8 {
     if (s.screen_locked) return 0;
     const dock = dockLayout();
-    if (x < dock.x or x >= dock.x + dock.w or y < dock.y or y >= dock.y + dockMetric(52)) return 0;
-    if (x < dock.x + dockMetric(48)) return 1;
-    const app_start = dock.x + dockMetric(52);
-    if (x >= app_start and x < app_start + dockMetric(36)) return 2;
-    if (x >= app_start + dockMetric(40) and x < app_start + dockMetric(76)) return 3;
-    if (x >= app_start + dockMetric(80) and x < app_start + dockMetric(116)) return 4;
-    if (x >= app_start + dockMetric(120) and x < app_start + dockMetric(156)) return 5;
-    if (x >= dock.x + dock.w -| dockMetric(100)) return 6;
+    if (x >= dock.w or y < dock.y or y >= s.fb.height) return 0;
+    if (x >= taskbarTrayX()) return 10;
+    const center_x = taskbarCenterX();
+    if (x >= center_x and x < center_x + dockMetric(36)) return 1;
+    const app_start = taskbarAppsX();
+    for (0..taskbar_apps.len) |i| {
+        const app_x = app_start + @as(u64, @intCast(i)) * dockMetric(44);
+        if (x >= app_x and x < app_x + dockMetric(36)) return @intCast(4 + i);
+    }
     return 0;
 }
 
 pub fn drawDockRegion() void {
     const dock = dockLayout();
-    const left = dock.x -| dockMetric(142);
-    const top = dock.y -| dockMetric(28);
-    const right = @min(dock.x + dock.w + dockMetric(142), s.fb.width);
-    const bottom = s.fb.height;
-    drawDesktopRegion(left, top, right - left, bottom - top);
-    canvas.presentRegion(left, top, right - left, bottom - top);
+    const height = s.fb.height -| dock.y;
+    drawDesktopRegion(0, dock.y, dock.w, height);
+    canvas.presentRegion(0, dock.y, dock.w, height);
 }
 
 pub fn drawDock() void {
-    const panel = if (s.dark_theme) canvas.color(14, 25, 43) else canvas.color(232, 241, 253);
-    const panel_edge = if (s.dark_theme) canvas.color(79, 105, 142) else canvas.color(172, 193, 222);
-    const accent = if (s.dark_theme) canvas.color(119, 200, 255) else canvas.color(48, 116, 223);
-    const white = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(32, 32, 32);
-    const muted = if (s.dark_theme) canvas.color(150, 150, 150) else canvas.color(95, 95, 95);
+    const panel = canvas.color(25, 27, 31);
+    const panel_edge = canvas.color(104, 108, 114);
+    const accent = canvas.color(76, 164, 255);
+    const white = canvas.color(245, 246, 248);
+    const muted = canvas.color(195, 198, 204);
     const dock = dockLayout();
     const dock_y = dock.y;
-    canvas.fillRoundedRectAlpha(dock.x + dockMetric(3), dock_y + dockMetric(4), dock.w, dockMetric(52), dockMetric(20), canvas.color(1, 4, 11), 17);
-    canvas.fillRoundedRect(dock.x, dock_y, dock.w, dockMetric(52), dockMetric(18), panel_edge);
-    canvas.fillRoundedRectAlpha(dock.x + dockMetric(1), dock_y + dockMetric(1), dock.w -| dockMetric(2), dockMetric(50), dockMetric(17), panel, 54);
-    canvas.fillRoundedRectAlpha(dock.x + dockMetric(4), dock_y + dockMetric(2), dock.w -| dockMetric(8), dockMetric(10), dockMetric(14), if (s.dark_theme) canvas.color(150, 190, 242) else canvas.color(255, 255, 255), 12);
-    const start_hovered = s.mouse_x >= dock.x + dockMetric(7) and s.mouse_x < dock.x + dockMetric(43) and s.mouse_y >= dock_y + dockMetric(7) and s.mouse_y < dock_y + dockMetric(43);
-    canvas.fillRoundedRectAlpha(dock.x + dockMetric(7), dock_y + dockMetric(7), dockMetric(36), dockMetric(36), dockMetric(11), if (s.dark_theme) canvas.color(52, 93, 145) else canvas.color(185, 213, 250), if (start_hovered or s.start_menu_open) 45 else 24);
-    brand.drawLogo(dock.x + dockMetric(15), dock_y + dockMetric(15), dockMetric(20));
-    const app_start = dock.x + dockMetric(52);
-    const icon_x = [_]u64{ app_start, app_start + dockMetric(40), app_start + dockMetric(80), app_start + dockMetric(120) };
-    const icon_app = [_]s.App{ .terminal, .files, .settings, .browser };
-    for (icon_x, 0..) |x, i| {
-        const slot = appSlot(icon_app[i]);
+    const bar_height = s.fb.height -| dock_y;
+    canvas.fillRectAlpha(0, dock_y, s.fb.width, bar_height, panel, 52);
+    canvas.fillRectAlpha(0, dock_y, s.fb.width, 1, panel_edge, 20);
+
+    const center_x = taskbarCenterX();
+    const icon_y_center = dock_y + (bar_height -| dockMetric(36)) / 2;
+    const start_hovered = s.mouse_x >= center_x and s.mouse_x < center_x + dockMetric(36) and s.mouse_y >= dock_y and s.mouse_y < s.fb.height;
+    if (start_hovered or s.start_menu_open) canvas.fillRoundedRect(center_x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), canvas.color(68, 73, 82));
+    brand.drawLogo(center_x + dockMetric(6), icon_y_center + dockMetric(6), dockMetric(24));
+
+    const app_start = taskbarAppsX();
+    canvas.fillRoundedRect(app_start -| dockMetric(10), dock_y + dockMetric(4), dockMetric(224), bar_height -| dockMetric(8), dockMetric(20), panel_edge);
+    canvas.fillRoundedRect(app_start -| dockMetric(9), dock_y + dockMetric(5), dockMetric(222), bar_height -| dockMetric(10), dockMetric(19), panel);
+    for (taskbar_apps, 0..) |app, i| {
+        const x = app_start + @as(u64, @intCast(i)) * dockMetric(44);
+        const slot = appSlot(app);
         const running = s.windows[slot].open and !s.windows[slot].minimized;
         const active = s.active_window == @as(i8, @intCast(slot));
-        const hovered = s.mouse_x >= x and s.mouse_x < x + dockMetric(36) and s.mouse_y >= dock_y + dockMetric(7) and s.mouse_y < dock_y + dockMetric(43);
-        const highlighted = hovered or active;
-        canvas.fillRoundedRectAlpha(x, dock_y + dockMetric(7), dockMetric(36), dockMetric(36), dockMetric(11), if (s.dark_theme) canvas.color(60, 92, 141) else canvas.color(200, 221, 249), if (highlighted) 46 else 17);
-        drawAppIcon(x + dockMetric(7), dock_y + dockMetric(14), dockMetric(22), icon_app[i], white);
+        const hovered = s.mouse_x >= x and s.mouse_x < x + dockMetric(36) and s.mouse_y >= dock_y and s.mouse_y < s.fb.height;
+        if (hovered or active) canvas.fillRoundedRect(x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), canvas.color(68, 73, 82));
+        drawAppIcon(x + dockMetric(4), icon_y_center + dockMetric(4), dockMetric(28), app, white);
         if (running) {
-            const indicator_w: u64 = if (active) 12 else 5;
-            canvas.fillRoundedRect(x + (dockMetric(36) -| indicator_w) / 2, dock_y + dockMetric(47), indicator_w, dockMetric(2), dockMetric(1), if (active) accent else muted);
+            const indicator_w: u64 = if (active) dockMetric(14) else dockMetric(5);
+            canvas.fillRoundedRect(x + (dockMetric(36) -| indicator_w) / 2, dock_y + bar_height -| dockMetric(3), indicator_w, dockMetric(2), dockMetric(1), if (active) accent else muted);
         }
         if (hovered) {
-            const label = appTitle(icon_app[i]);
+            const label = appTitle(app);
             const tip_w = @as(u64, @intCast(label.len)) * 6 + 18;
-            const tip_x = @max(dock.x + dockMetric(2), @min(x + dockMetric(18) -| tip_w / 2, dock.x + dock.w -| tip_w -| dockMetric(2)));
-            canvas.fillRoundedRect(tip_x, dock_y -| dockMetric(27), tip_w, dockMetric(22), dockMetric(8), panel_edge);
-            canvas.fillRoundedRectAlpha(tip_x + dockMetric(1), dock_y -| dockMetric(26), tip_w -| dockMetric(2), dockMetric(20), dockMetric(7), panel, 55);
-            font.drawTextCentered(tip_x, dock_y -| dockMetric(22), tip_w, dockMetric(14), label, 1, white);
+            const tip_x = @max(@as(u64, 4), @min(x + dockMetric(18) -| tip_w / 2, s.fb.width -| tip_w -| 4));
+            canvas.fillRoundedRect(tip_x, dock_y -| dockMetric(28), tip_w, dockMetric(22), dockMetric(6), panel_edge);
+            canvas.fillRoundedRect(tip_x + 1, dock_y -| dockMetric(27), tip_w -| 2, dockMetric(20), dockMetric(5), panel);
+            font.drawTextCentered(tip_x, dock_y -| dockMetric(23), tip_w, dockMetric(14), label, 1, white);
         }
     }
 
-    const tray_x = dock.x + dock.w -| dockMetric(100);
-    const tray_text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(40, 40, 40);
-    const tray_muted = if (s.dark_theme) canvas.color(165, 165, 165) else canvas.color(100, 100, 100);
-    const wifi_hovered = s.mouse_x >= tray_x and s.mouse_x < tray_x + dockMetric(42) and s.mouse_y >= dock_y + dockMetric(7) and s.mouse_y < dock_y + dockMetric(45);
-    const volume_hovered = s.mouse_x >= tray_x + dockMetric(46) and s.mouse_x < tray_x + dockMetric(96) and s.mouse_y >= dock_y + dockMetric(7) and s.mouse_y < dock_y + dockMetric(45);
-    const tray_highlight = if (s.dark_theme) canvas.color(77, 117, 174) else canvas.color(189, 216, 248);
-    canvas.fillRoundedRectAlpha(tray_x, dock_y + dockMetric(7), dockMetric(42), dockMetric(38), dockMetric(10), tray_highlight, if (quick_settings_open or wifi_hovered) 45 else 17);
-    canvas.fillRoundedRectAlpha(tray_x + dockMetric(46), dock_y + dockMetric(7), dockMetric(50), dockMetric(38), dockMetric(10), tray_highlight, if (quick_settings_open or volume_hovered) 45 else 17);
-    font.drawTextCentered(tray_x, dock_y + dockMetric(10), dockMetric(42), dockMetric(14), "Wi-Fi", 1, tray_text);
-    font.drawTextCentered(tray_x + dockMetric(46), dock_y + dockMetric(10), dockMetric(50), dockMetric(14), "Volume", 1, tray_text);
-    var volume_label: [5]u8 = undefined;
-    const volume_text = std.fmt.bufPrint(&volume_label, "{d}%", .{audio.volume()}) catch "--%";
-    font.drawTextCentered(tray_x + dockMetric(46), dock_y + dockMetric(29), dockMetric(50), dockMetric(12), volume_text, 1, tray_muted);
+    const tray_x = taskbarTrayX();
+    const tray_y = dock_y + (bar_height -| dockMetric(28)) / 2;
+    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(250), bar_height -| dockMetric(10), dockMetric(18), panel);
+    // Expand arrow, keyboard language, display/network and speaker indicators.
+    font.drawText(tray_x + dockMetric(5), tray_y + dockMetric(9), "^", 1, white);
+    font.drawText(tray_x + dockMetric(30), tray_y + dockMetric(9), "ENG", 1, white);
+    const monitor_x = tray_x + dockMetric(70);
+    canvas.fillRect(monitor_x, tray_y + dockMetric(5), dockMetric(14), dockMetric(10), white);
+    canvas.fillRect(monitor_x + dockMetric(2), tray_y + dockMetric(7), dockMetric(10), dockMetric(6), panel);
+    canvas.fillRect(monitor_x + dockMetric(6), tray_y + dockMetric(15), dockMetric(2), dockMetric(4), white);
+    canvas.fillRect(monitor_x + dockMetric(3), tray_y + dockMetric(19), dockMetric(8), dockMetric(1), white);
+    const speaker_x = tray_x + dockMetric(97);
+    canvas.fillRoundedRect(speaker_x, tray_y + dockMetric(10), dockMetric(4), dockMetric(8), dockMetric(1), white);
+    canvas.fillRoundedRect(speaker_x + dockMetric(4), tray_y + dockMetric(7), dockMetric(5), dockMetric(14), dockMetric(2), white);
+    canvas.fillRoundedRect(speaker_x + dockMetric(11), tray_y + dockMetric(9), dockMetric(2), dockMetric(10), dockMetric(1), white);
+    canvas.fillRoundedRect(speaker_x + dockMetric(15), tray_y + dockMetric(11), dockMetric(2), dockMetric(6), dockMetric(1), white);
+
+    const clock_x = tray_x + dockMetric(124);
+    const clock_w = dockMetric(78);
+    const time = s.clock_time[0..@min(s.clock_time_len, s.clock_time.len)];
+    font.drawTextCentered(clock_x, tray_y + dockMetric(3), clock_w, dockMetric(10), time, 1, white);
+    font.drawTextCentered(clock_x, tray_y + dockMetric(15), clock_w, dockMetric(10), s.clock_date[0..], 1, white);
+    const notice_x = tray_x + dockMetric(218);
+    canvas.fillRoundedRect(notice_x + dockMetric(4), tray_y + dockMetric(6), dockMetric(10), dockMetric(11), dockMetric(3), white);
+    canvas.fillRoundedRect(notice_x + dockMetric(2), tray_y + dockMetric(8), dockMetric(14), dockMetric(2), dockMetric(1), white);
+    canvas.fillRoundedRect(notice_x + dockMetric(7), tray_y + dockMetric(18), dockMetric(4), dockMetric(2), dockMetric(1), white);
 
     if (quick_settings_open) drawQuickSettings();
 
@@ -3322,12 +3358,11 @@ pub fn drawDock() void {
         const bounds = startMenuBounds();
         const start_x = bounds.x;
         const menu_y = bounds.y;
-        const menu_outline = if (s.dark_theme) canvas.color(75, 104, 146) else canvas.color(174, 198, 230);
+        const menu_outline = if (s.dark_theme) canvas.color(88, 88, 90) else canvas.color(205, 205, 205);
         canvas.fillRoundedRect(start_x, menu_y, bounds.w, bounds.h, 14, menu_outline);
-        canvas.fillRoundedRectAlpha(start_x + 1, menu_y + 1, bounds.w -| 2, bounds.h -| 2, 13, if (s.dark_theme) canvas.color(17, 29, 48) else canvas.color(226, 237, 252), 56);
-        canvas.fillRoundedRectAlpha(start_x + 4, menu_y + 3, bounds.w -| 8, 3, 2, if (s.dark_theme) canvas.color(155, 194, 249) else canvas.color(255, 255, 255), 22);
+        canvas.fillRoundedRect(start_x + 1, menu_y + 1, bounds.w -| 2, bounds.h -| 2, 13, panel);
         font.drawText(start_x + 18, menu_y + 16, "AetherOS", 1, accent);
-        canvas.fillRoundedRectAlpha(start_x + 118, menu_y + 10, bounds.w -| 130, 26, 8, if (s.dark_theme) canvas.color(49, 75, 111) else canvas.color(194, 215, 245), 22);
+        canvas.fillRoundedRect(start_x + 118, menu_y + 10, bounds.w -| 130, 26, 6, if (s.dark_theme) canvas.color(15, 20, 29) else canvas.color(255, 255, 255));
         font.drawText(start_x + 128, menu_y + 19, if (start_search_len == 0) "Search apps" else start_search[0..start_search_len], 1, if (start_search_len == 0) muted else white);
         var filtered_index: usize = 0;
         for (menu_apps) |app| {
@@ -3337,8 +3372,7 @@ pub fn drawDock() void {
             const tile_x = start_x + 14 + @as(u64, @intCast(col)) * 174;
             const tile_y = menu_y + 76 + @as(u64, @intCast(row)) * 60;
             const label = appTitle(app);
-            canvas.fillRoundedRectAlpha(tile_x, tile_y, 164, 52, 10, if (s.dark_theme) canvas.color(68, 91, 127) else canvas.color(199, 219, 248), 21);
-            canvas.fillRoundedRectAlpha(tile_x + 3, tile_y + 2, 158, 9, 7, canvas.color(204, 225, 255), 9);
+            canvas.fillRoundedRect(tile_x, tile_y, 164, 52, 8, if (s.dark_theme) canvas.color(40, 45, 57) else canvas.color(237, 240, 246));
             drawAppIcon(tile_x + 10, tile_y + 13, 26, app, white);
             font.drawText(tile_x + 44, tile_y + 22, label, 1, white);
             filtered_index += 1;
@@ -3349,7 +3383,7 @@ pub fn drawDock() void {
         for (action_labels, 0..) |label, i| {
             const action_x = start_x + 12 + @as(u64, @intCast(i)) * 180;
             const enabled = i != 1 or acpi.sleepSupported();
-            canvas.fillRoundedRectAlpha(action_x, action_y, 168, 42, 10, if (s.dark_theme) canvas.color(68, 91, 127) else canvas.color(199, 219, 248), 24);
+            canvas.fillRoundedRect(action_x, action_y, 168, 42, 8, if (s.dark_theme) canvas.color(40, 45, 57) else canvas.color(237, 240, 246));
             font.drawTextCentered(action_x, action_y + 14, 168, 16, label, 1, if (enabled) white else muted);
         }
     }
@@ -3361,10 +3395,10 @@ const StartMenuBounds = struct { x: u64, y: u64, w: u64, h: u64 };
 
 fn startMenuBounds() StartMenuBounds {
     const dock = dockLayout();
-    const w = @min(@as(u64, 760), s.fb.width -| 24);
+    const w = @min(@as(u64, 760), s.fb.width -| 16);
     const h: u64 = 384;
-    const x = (s.fb.width -| w) / 2;
-    const y = dock.y -| h -| 10;
+    const x: u64 = 8;
+    const y = dock.y -| h -| 8;
     return .{ .x = x, .y = y, .w = w, .h = h };
 }
 
@@ -3372,7 +3406,7 @@ fn quickSettingsBounds() QuickSettingsBounds {
     const w = @min(@as(u64, 680), s.fb.width -| 16);
     const h: u64 = 242 + wifiResultRows() * 18;
     const dock = dockLayout();
-    return .{ .x = @max(@as(u64, 8), @min(dock.x + dock.w -| w, s.fb.width -| w -| 8)), .y = dock.y -| h -| 8, .w = w, .h = h };
+    return .{ .x = s.fb.width -| w -| 8, .y = dock.y -| h -| 8, .w = w, .h = h };
 }
 
 fn wifiResultRows() u64 {
@@ -3392,13 +3426,14 @@ fn setQuickVolume(mouse_x: u64) void {
 
 fn drawQuickSettings() void {
     const bounds = quickSettingsBounds();
-    const edge = if (s.dark_theme) canvas.color(75, 104, 146) else canvas.color(174, 198, 230);
+    const panel = if (s.dark_theme) canvas.color(30, 30, 32) else canvas.color(250, 250, 250);
+    const card = if (s.dark_theme) canvas.color(43, 43, 45) else canvas.color(237, 237, 237);
+    const edge = if (s.dark_theme) canvas.color(82, 82, 84) else canvas.color(205, 205, 205);
     const text = if (s.dark_theme) canvas.color(242, 242, 242) else canvas.color(36, 36, 36);
     const muted = if (s.dark_theme) canvas.color(166, 166, 166) else canvas.color(98, 98, 98);
     const active = if (s.dark_theme) canvas.color(220, 220, 220) else canvas.color(55, 55, 55);
     canvas.fillRoundedRect(bounds.x, bounds.y, bounds.w, bounds.h, 12, edge);
-    canvas.fillRoundedRectAlpha(bounds.x + 1, bounds.y + 1, bounds.w -| 2, bounds.h -| 2, 11, if (s.dark_theme) canvas.color(17, 29, 48) else canvas.color(226, 237, 252), 56);
-    canvas.fillRoundedRectAlpha(bounds.x + 4, bounds.y + 3, bounds.w -| 8, 3, 2, if (s.dark_theme) canvas.color(155, 194, 249) else canvas.color(255, 255, 255), 22);
+    canvas.fillRoundedRect(bounds.x + 1, bounds.y + 1, bounds.w -| 2, bounds.h -| 2, 11, panel);
     font.drawText(bounds.x + 18, bounds.y + 17, "Quick settings", 1, text);
 
     const rows = wifiResultRows();
@@ -3408,8 +3443,8 @@ fn drawQuickSettings() void {
     const wifi_card_h = bounds.h -| 54;
     const volume_x = wifi_x + wifi_w + 12;
     const volume_w = bounds.w -| (volume_x - bounds.x) -| 12;
-    canvas.fillRoundedRectAlpha(wifi_x, wifi_y, wifi_w, wifi_card_h, 10, if (s.dark_theme) canvas.color(49, 69, 99) else canvas.color(206, 224, 249), 30);
-    canvas.fillRoundedRectAlpha(volume_x, wifi_y, volume_w, wifi_card_h, 10, if (s.dark_theme) canvas.color(49, 69, 99) else canvas.color(206, 224, 249), 30);
+    canvas.fillRoundedRect(wifi_x, wifi_y, wifi_w, wifi_card_h, 8, card);
+    canvas.fillRoundedRect(volume_x, wifi_y, volume_w, wifi_card_h, 8, card);
     font.drawText(wifi_x + 10, bounds.y + 54, "Wi-Fi", 1, text);
     if (wifi.adapters().len != 0) {
         const device = wifi.adapters()[0];
