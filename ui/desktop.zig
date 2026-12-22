@@ -3236,12 +3236,12 @@ fn dockMetric(value: u64) u64 {
 }
 
 fn dockLayout() DockLayout {
-    const height = dockMetric(48);
+    const height = dockMetric(58);
     return .{ .x = 0, .y = s.fb.height -| height, .w = s.fb.width };
 }
 
 fn taskbarCenterX() u64 {
-    return dockMetric(12);
+    return dockMetric(10);
 }
 
 fn taskbarSearchX() u64 {
@@ -3253,7 +3253,7 @@ fn taskbarViewX() u64 {
 }
 
 fn taskbarAppsX() u64 {
-    return s.fb.width / 2 -| dockMetric(132);
+    return s.fb.width / 2 -| dockMetric(110);
 }
 
 fn taskbarTrayX() u64 {
@@ -3291,8 +3291,9 @@ pub fn drawDock() void {
     const dock = dockLayout();
     const dock_y = dock.y;
     const bar_height = s.fb.height -| dock_y;
-    canvas.fillRectAlpha(0, dock_y, s.fb.width, bar_height, panel, 52);
-    canvas.fillRectAlpha(0, dock_y, s.fb.width, 1, panel_edge, 20);
+    // Three independent floating elements. The desktop remains visible between them.
+    canvas.fillRoundedRect(dockMetric(6), dock_y + dockMetric(5), dockMetric(46), bar_height -| dockMetric(10), dockMetric(16), panel_edge);
+    canvas.fillRoundedRect(dockMetric(7), dock_y + dockMetric(6), dockMetric(44), bar_height -| dockMetric(12), dockMetric(15), panel);
 
     const center_x = taskbarCenterX();
     const icon_y_center = dock_y + (bar_height -| dockMetric(36)) / 2;
@@ -3313,7 +3314,7 @@ pub fn drawDock() void {
         drawAppIcon(x + dockMetric(4), icon_y_center + dockMetric(4), dockMetric(28), app, white);
         if (running) {
             const indicator_w: u64 = if (active) dockMetric(14) else dockMetric(5);
-            canvas.fillRoundedRect(x + (dockMetric(36) -| indicator_w) / 2, dock_y + bar_height -| dockMetric(3), indicator_w, dockMetric(2), dockMetric(1), if (active) accent else muted);
+            canvas.fillRoundedRect(x + (dockMetric(36) -| indicator_w) / 2, dock_y + bar_height -| dockMetric(7), indicator_w, dockMetric(2), dockMetric(1), if (active) accent else muted);
         }
         if (hovered) {
             const label = appTitle(app);
@@ -3327,7 +3328,8 @@ pub fn drawDock() void {
 
     const tray_x = taskbarTrayX();
     const tray_y = dock_y + (bar_height -| dockMetric(28)) / 2;
-    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(250), bar_height -| dockMetric(10), dockMetric(18), panel);
+    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(250), bar_height -| dockMetric(10), dockMetric(20), panel_edge);
+    canvas.fillRoundedRect(tray_x + 1, dock_y + dockMetric(6), dockMetric(248), bar_height -| dockMetric(12), dockMetric(19), panel);
     // Expand arrow, keyboard language, display/network and speaker indicators.
     font.drawText(tray_x + dockMetric(5), tray_y + dockMetric(9), "^", 1, white);
     font.drawText(tray_x + dockMetric(30), tray_y + dockMetric(9), "ENG", 1, white);
