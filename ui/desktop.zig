@@ -3241,7 +3241,7 @@ fn dockLayout() DockLayout {
 }
 
 fn taskbarCenterX() u64 {
-    return dockMetric(10);
+    return dockMetric(18);
 }
 
 fn taskbarSearchX() u64 {
@@ -3253,11 +3253,15 @@ fn taskbarViewX() u64 {
 }
 
 fn taskbarAppsX() u64 {
-    return s.fb.width / 2 -| dockMetric(110);
+    return s.fb.width / 2 -| (taskbarAppsWidth() / 2);
+}
+
+fn taskbarAppsWidth() u64 {
+    return if (taskbar_apps.len == 0) 0 else @as(u64, taskbar_apps.len - 1) * dockMetric(44) + dockMetric(36) + dockMetric(20);
 }
 
 fn taskbarTrayX() u64 {
-    return s.fb.width -| dockMetric(258);
+    return s.fb.width -| dockMetric(138);
 }
 
 pub fn dockHoverState(x: u64, y: u64) u8 {
@@ -3292,8 +3296,8 @@ pub fn drawDock() void {
     const dock_y = dock.y;
     const bar_height = s.fb.height -| dock_y;
     // Three independent floating elements. The desktop remains visible between them.
-    canvas.fillRoundedRect(dockMetric(6), dock_y + dockMetric(5), dockMetric(46), bar_height -| dockMetric(10), dockMetric(16), panel_edge);
-    canvas.fillRoundedRect(dockMetric(7), dock_y + dockMetric(6), dockMetric(44), bar_height -| dockMetric(12), dockMetric(15), panel);
+    canvas.fillRoundedRect(dockMetric(6), dock_y + dockMetric(5), dockMetric(62), bar_height -| dockMetric(10), dockMetric(16), panel_edge);
+    canvas.fillRoundedRect(dockMetric(7), dock_y + dockMetric(6), dockMetric(60), bar_height -| dockMetric(12), dockMetric(15), panel);
 
     const center_x = taskbarCenterX();
     const icon_y_center = dock_y + (bar_height -| dockMetric(36)) / 2;
@@ -3302,8 +3306,8 @@ pub fn drawDock() void {
     brand.drawLogo(center_x + dockMetric(6), icon_y_center + dockMetric(6), dockMetric(24));
 
     const app_start = taskbarAppsX();
-    canvas.fillRoundedRect(app_start -| dockMetric(10), dock_y + dockMetric(4), dockMetric(224), bar_height -| dockMetric(8), dockMetric(20), panel_edge);
-    canvas.fillRoundedRect(app_start -| dockMetric(9), dock_y + dockMetric(5), dockMetric(222), bar_height -| dockMetric(10), dockMetric(19), panel);
+    canvas.fillRoundedRect(app_start -| dockMetric(10), dock_y + dockMetric(4), taskbarAppsWidth(), bar_height -| dockMetric(8), dockMetric(20), panel_edge);
+    canvas.fillRoundedRect(app_start -| dockMetric(9), dock_y + dockMetric(5), taskbarAppsWidth() -| dockMetric(2), bar_height -| dockMetric(10), dockMetric(19), panel);
     for (taskbar_apps, 0..) |app, i| {
         const x = app_start + @as(u64, @intCast(i)) * dockMetric(44);
         const slot = appSlot(app);
@@ -3328,31 +3332,18 @@ pub fn drawDock() void {
 
     const tray_x = taskbarTrayX();
     const tray_y = dock_y + (bar_height -| dockMetric(28)) / 2;
-    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(250), bar_height -| dockMetric(10), dockMetric(20), panel_edge);
-    canvas.fillRoundedRect(tray_x + 1, dock_y + dockMetric(6), dockMetric(248), bar_height -| dockMetric(12), dockMetric(19), panel);
-    // Expand arrow, keyboard language, display/network and speaker indicators.
-    font.drawText(tray_x + dockMetric(5), tray_y + dockMetric(9), "^", 1, white);
-    font.drawText(tray_x + dockMetric(30), tray_y + dockMetric(9), "ENG", 1, white);
-    const monitor_x = tray_x + dockMetric(70);
-    canvas.fillRect(monitor_x, tray_y + dockMetric(5), dockMetric(14), dockMetric(10), white);
-    canvas.fillRect(monitor_x + dockMetric(2), tray_y + dockMetric(7), dockMetric(10), dockMetric(6), panel);
-    canvas.fillRect(monitor_x + dockMetric(6), tray_y + dockMetric(15), dockMetric(2), dockMetric(4), white);
-    canvas.fillRect(monitor_x + dockMetric(3), tray_y + dockMetric(19), dockMetric(8), dockMetric(1), white);
-    const speaker_x = tray_x + dockMetric(97);
-    canvas.fillRoundedRect(speaker_x, tray_y + dockMetric(10), dockMetric(4), dockMetric(8), dockMetric(1), white);
-    canvas.fillRoundedRect(speaker_x + dockMetric(4), tray_y + dockMetric(7), dockMetric(5), dockMetric(14), dockMetric(2), white);
-    canvas.fillRoundedRect(speaker_x + dockMetric(11), tray_y + dockMetric(9), dockMetric(2), dockMetric(10), dockMetric(1), white);
-    canvas.fillRoundedRect(speaker_x + dockMetric(15), tray_y + dockMetric(11), dockMetric(2), dockMetric(6), dockMetric(1), white);
-
-    const clock_x = tray_x + dockMetric(124);
-    const clock_w = dockMetric(78);
+    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(130), bar_height -| dockMetric(10), dockMetric(20), panel_edge);
+    canvas.fillRoundedRect(tray_x + 1, dock_y + dockMetric(6), dockMetric(128), bar_height -| dockMetric(12), dockMetric(19), panel);
+    // Wi-Fi signal, followed by the clock and date.
+    const wifi_x = tray_x + dockMetric(12);
+    canvas.fillRoundedRect(wifi_x, tray_y + dockMetric(6), dockMetric(18), dockMetric(3), dockMetric(1), white);
+    canvas.fillRoundedRect(wifi_x + dockMetric(3), tray_y + dockMetric(11), dockMetric(12), dockMetric(3), dockMetric(1), white);
+    canvas.fillRoundedRect(wifi_x + dockMetric(6), tray_y + dockMetric(16), dockMetric(6), dockMetric(3), dockMetric(1), white);
+    const clock_x = tray_x + dockMetric(38);
+    const clock_w = dockMetric(84);
     const time = s.clock_time[0..@min(s.clock_time_len, s.clock_time.len)];
     font.drawTextCentered(clock_x, tray_y + dockMetric(3), clock_w, dockMetric(10), time, 1, white);
     font.drawTextCentered(clock_x, tray_y + dockMetric(15), clock_w, dockMetric(10), s.clock_date[0..], 1, white);
-    const notice_x = tray_x + dockMetric(218);
-    canvas.fillRoundedRect(notice_x + dockMetric(4), tray_y + dockMetric(6), dockMetric(10), dockMetric(11), dockMetric(3), white);
-    canvas.fillRoundedRect(notice_x + dockMetric(2), tray_y + dockMetric(8), dockMetric(14), dockMetric(2), dockMetric(1), white);
-    canvas.fillRoundedRect(notice_x + dockMetric(7), tray_y + dockMetric(18), dockMetric(4), dockMetric(2), dockMetric(1), white);
 
     if (quick_settings_open) drawQuickSettings();
 
