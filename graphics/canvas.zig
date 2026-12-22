@@ -298,7 +298,7 @@ pub fn fillRoundedTopRect(x: u64, y: u64, w: u64, h: u64, radius: u64, value: u3
 pub fn drawMouseCursor() void {
     if (drawSvgCursor()) return;
     const size = cursorSize();
-    const outline = if (s.dark_theme) color(255, 255, 255) else color(0, 0, 0);
+    const outline = color(255, 255, 255);
     const fill = if (s.dark_theme) color(0, 0, 0) else color(255, 255, 255);
     var y: u64 = 0;
     while (y < size) : (y += 1) {
@@ -358,7 +358,7 @@ fn drawSvgCursor() bool {
             const red: u8 = @intCast(@min(255, (red_sum + alpha_sum / 2) / alpha_sum));
             const green: u8 = @intCast(@min(255, (green_sum + alpha_sum / 2) / alpha_sum));
             const blue: u8 = @intCast(@min(255, (blue_sum + alpha_sum / 2) / alpha_sum));
-            const invert: u8 = if (s.dark_theme) 0 else 255;
+            const invert: u8 = 0;
             const cursor_color = color(red ^ invert, green ^ invert, blue ^ invert);
             const coverage: u8 = @intCast((@as(u32, alpha) * 64 + 127) / 255);
             blendPixel(s.mouse_x +| x, s.mouse_y +| y, cursor_color, coverage);

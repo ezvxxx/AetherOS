@@ -3283,11 +3283,11 @@ pub fn drawDockRegion() void {
 }
 
 pub fn drawDock() void {
-    const panel = canvas.color(25, 27, 31);
-    const panel_edge = canvas.color(104, 108, 114);
+    const panel = if (s.dark_theme) canvas.color(25, 27, 31) else canvas.color(248, 248, 250);
+    const panel_edge = if (s.dark_theme) canvas.color(104, 108, 114) else canvas.color(199, 200, 205);
     const accent = canvas.color(76, 164, 255);
-    const white = canvas.color(245, 246, 248);
-    const muted = canvas.color(195, 198, 204);
+    const white = if (s.dark_theme) canvas.color(245, 246, 248) else canvas.color(30, 32, 38);
+    const muted = if (s.dark_theme) canvas.color(195, 198, 204) else canvas.color(95, 98, 105);
     const dock = dockLayout();
     const dock_y = dock.y;
     const bar_height = s.fb.height -| dock_y;
@@ -3298,7 +3298,7 @@ pub fn drawDock() void {
     const center_x = taskbarCenterX();
     const icon_y_center = dock_y + (bar_height -| dockMetric(36)) / 2;
     const start_hovered = s.mouse_x >= center_x and s.mouse_x < center_x + dockMetric(36) and s.mouse_y >= dock_y and s.mouse_y < s.fb.height;
-    if (start_hovered or s.start_menu_open) canvas.fillRoundedRect(center_x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), canvas.color(68, 73, 82));
+    if (start_hovered or s.start_menu_open) canvas.fillRoundedRect(center_x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), if (s.dark_theme) canvas.color(68, 73, 82) else canvas.color(222, 224, 230));
     brand.drawLogo(center_x + dockMetric(6), icon_y_center + dockMetric(6), dockMetric(24));
 
     const app_start = taskbarAppsX();
@@ -3310,7 +3310,7 @@ pub fn drawDock() void {
         const running = s.windows[slot].open and !s.windows[slot].minimized;
         const active = s.active_window == @as(i8, @intCast(slot));
         const hovered = s.mouse_x >= x and s.mouse_x < x + dockMetric(36) and s.mouse_y >= dock_y and s.mouse_y < s.fb.height;
-        if (hovered or active) canvas.fillRoundedRect(x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), canvas.color(68, 73, 82));
+        if (hovered or active) canvas.fillRoundedRect(x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), if (s.dark_theme) canvas.color(68, 73, 82) else canvas.color(222, 224, 230));
         drawAppIcon(x + dockMetric(4), icon_y_center + dockMetric(4), dockMetric(28), app, white);
         if (running) {
             const indicator_w: u64 = if (active) dockMetric(14) else dockMetric(5);
