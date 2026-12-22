@@ -1,7 +1,7 @@
 app "Settings"
 version "1.4.0"
 icon 0x62666d
-permissions 0x24
+permissions 0x34
 window 760 540
 redraw on_event
 
