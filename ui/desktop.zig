@@ -24,10 +24,11 @@ const media_player = @import("../apps/media_player.zig");
 const zip_tool = @import("../apps/zip_tool.zig");
 const search = @import("../apps/search.zig");
 const brand = @import("../graphics/brand.zig");
+const calculator = @import("../apps/calculator.zig");
 
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
-const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about };
+const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about, .calculator };
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
@@ -1080,6 +1081,7 @@ pub fn appSlot(app: s.App) usize {
         .task_manager => 13,
         .network_status => 14,
         .about => 15,
+        .calculator => 24,
         .none => 0,
     };
 }
@@ -1102,12 +1104,14 @@ pub fn appTitle(app: s.App) []const u8 {
         .task_manager => "Task Manager",
         .network_status => "Network Status",
         .about => "About AetherOS",
+        .calculator => "Calculator",
         .none => "AetherOS",
     };
 }
 
 pub fn launchApp(app: s.App) void {
     if (app == .none) return;
+    if (app == .calculator and !s.windows[appSlot(app)].open) calculator.reset();
     if (app == .settings) {
         launchBuiltinAthApp("Settings", aetherlang.settings_image);
         return;
@@ -1172,7 +1176,7 @@ pub fn launchApp(app: s.App) void {
 }
 
 fn launchBuiltinAthApp(name: []const u8, image: []const u8) void {
-    for (app_task_first_slot..s.windows.len) |index| {
+    for (app_task_first_slot..24) |index| {
         const win = &s.windows[index];
         if (!win.open or win.task_id == 0) continue;
         if (taskName(win.task_id)) |existing_name| {
@@ -1353,7 +1357,7 @@ fn studioCompletionCursorCell() StudioCursorCell {
 }
 
 fn openAetherTaskWindow(pid: u32) bool {
-    for (app_task_first_slot..s.windows.len) |index| {
+    for (app_task_first_slot..24) |index| {
         const win = &s.windows[index];
         if (win.open and win.task_id == pid) {
             win.minimized = false;
@@ -1362,7 +1366,7 @@ fn openAetherTaskWindow(pid: u32) bool {
             return true;
         }
     }
-    for (app_task_first_slot..s.windows.len) |index| {
+    for (app_task_first_slot..24) |index| {
         if (s.windows[index].open) continue;
         const package = (aetherlang.taskInfoByPid(pid) orelse return false).package;
         const window_w = @min(@as(u64, package.window_width), s.fb.width -| 24);
@@ -1972,6 +1976,10 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 .none => {},
                 .launch => launchAppByName(action.launch),
             };
+            return;
+        }
+        if (win.app == .calculator and y >= win.y + 38) {
+            calculator.click(x -| win.x, y -| win.y);
             return;
         }
         if (win.app == .task_manager and y >= win.y + 38) {
@@ -2762,6 +2770,7 @@ pub fn drawWindow(index: usize) void {
             };
             if (!rendered) font.drawText(cx, cy, "This .ath task has ended", 1, canvas.color(220, 70, 70));
         },
+        .calculator => calculator.draw(win),
         .task_manager => drawTaskManager(index, win, cx, cy, text, muted, accent),
         .none => {},
     }
@@ -3157,6 +3166,7 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
         .task_manager => canvas.color(73, 116, 156),
         .network_status => canvas.color(53, 143, 158),
         .about => canvas.color(92, 107, 176),
+        .calculator => canvas.color(75, 133, 130),
         .none => canvas.color(90, 100, 112),
     };
     const light = canvas.color(248, 250, 255);
@@ -3272,6 +3282,13 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
         .about => {
             canvas.fillRoundedRect(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, 9 * unit, light);
             font.drawTextCentered(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, "i", @intCast(unit), base);
+        },
+        .calculator => {
+            canvas.fillRoundedRect(x + 5 * unit, y + 3 * unit, 16 * unit, 20 * unit, 3 * unit, light);
+            canvas.fillRect(x + 8 * unit, y + 6 * unit, 10 * unit, 5 * unit, base);
+            for (0..3) |row| for (0..3) |col| {
+                canvas.fillRoundedRect(x + 8 * unit + @as(u64, @intCast(col)) * 4 * unit, y + 13 * unit + @as(u64, @intCast(row)) * 3 * unit, 2 * unit, 2 * unit, unit, base);
+            };
         },
         .none => font.drawTextCentered(x, y, size, size, "A", 1, foreground),
     }

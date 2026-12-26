@@ -17,6 +17,7 @@ const search = @import("../apps/search.zig");
 const aetherlang = @import("../apps/aetherlang.zig");
 const zip_tool = @import("../apps/zip_tool.zig");
 const std = @import("std");
+const calculator = @import("../apps/calculator.zig");
 
 pub var active_window_only_update = false;
 var shell_script_depth: u8 = 0;
@@ -1156,6 +1157,14 @@ pub fn pollKeyboard() bool {
             deleteNextWord();
             changed = true;
             continue;
+        }
+        if (!s.start_menu_open and s.active_window >= 0 and s.windows[@intCast(s.active_window)].app == .calculator) {
+            const ch: u8 = if (code == 0x1c) '\n' else if (code == 0x0e) 8 else keyAscii(code, shift, s.keyboard_num);
+            if (!ctrl and !alt and calculator.key(ch)) {
+                changed = true;
+                active_window_only_update = true;
+                continue;
+            }
         }
         // Full Set-1 navigation and edit block, including keypad navigation.
         var nav = if (extended) code else if (!s.keyboard_num) code else 0;
