@@ -758,6 +758,10 @@ pub fn pollKeyboard() bool {
         // shortcut. Clear the partial-redraw hint before classifying it.
         active_window_only_update = false;
 
+        if (s.keyboard_ctrl_mask == 0 and s.keyboard_alt_mask == 0 and s.keyboard_win_mask == 0 and desktop.clipboardKey(code, extended)) {
+            changed = true;
+            continue;
+        }
         const game_active = s.active_window >= 0 and s.windows[@intCast(s.active_window)].app == .game;
         if (game_active and ((extended and (code == 0x4b or code == 0x4d)) or (!extended and (code == 0x39 or code == 0x2e)))) {
             game.key(code, extended);
@@ -806,7 +810,7 @@ pub fn pollKeyboard() bool {
         if (editing and ctrl and !extended and (code == 0x14 or code == 0x11 or code == 0x0f)) continue;
         if (s.keyboard_win_mask != 0 and !extended and code == 0x2f) {
             s.keyboard_win_used = true;
-            desktop.launchApp(.clipboard_history);
+            desktop.toggleClipboardHistory();
             changed = true;
             continue;
         }

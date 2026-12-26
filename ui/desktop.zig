@@ -32,7 +32,7 @@ const disk_manager = @import("../apps/disk_manager.zig");
 
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
-const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about, .calculator, .package_manager, .clipboard_history, .disk_manager };
+const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about, .calculator, .package_manager, .disk_manager };
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
@@ -1022,7 +1022,50 @@ pub fn startMenuBackspace() void {
     start_search[start_search_len] = 0;
 }
 
+var clipboard_open = false;
+
+fn clipboardBounds() s.Window {
+    const dock = dockLayout();
+    const w = @min(@as(u64, 440), s.fb.width -| 16);
+    const h = @min(@as(u64, 350), dock.y -| 16);
+    return .{ .x = (s.fb.width -| w) / 2, .y = dock.y -| h -| 8, .w = w, .h = h };
+}
+
+pub fn toggleClipboardHistory() void {
+    clipboard_open = !clipboard_open;
+    if (clipboard_open) {
+        s.start_menu_open = false;
+        s.task_switcher_open = false;
+        quick_settings_open = false;
+        notification_center_open = false;
+        clipboard.page = 0;
+        clipboard.selected = 0;
+    }
+}
+
+pub fn clipboardKey(code: u8, extended: bool) bool {
+    if (!clipboard_open) return false;
+    if (!extended and code == 0x01) {
+        clipboard_open = false;
+        return true;
+    }
+    if (!extended and code == 0x1c) {
+        if (clipboard.count() != 0) clipboard.choose(clipboard.selected);
+        clipboard_open = false;
+        return true;
+    }
+    if (extended and (code == 0x48 or code == 0x50)) {
+        if (clipboard.count() != 0) {
+            if (code == 0x48) clipboard.selected -|= 1 else clipboard.selected = @min(clipboard.selected + 1, clipboard.count() - 1);
+            clipboard.page = clipboard.selected / 4;
+        }
+        return true;
+    }
+    return true;
+}
+
 pub fn toggleStartMenu() void {
+    clipboard_open = false;
     s.start_menu_open = !s.start_menu_open;
     start_search = @splat(0);
     start_search_len = 0;
@@ -1092,6 +1135,10 @@ pub fn appTitle(app: s.App) []const u8 {
 
 pub fn launchApp(app: s.App) void {
     if (app == .none) return;
+    if (app == .clipboard_history) {
+        toggleClipboardHistory();
+        return;
+    }
     if (app == .calculator and !s.windows[appSlot(app)].open) calculator.reset();
     if (app == .settings) {
         launchBuiltinAthApp("Settings", aetherlang.settings_image);
@@ -1640,6 +1687,14 @@ pub fn handleMousePress(x: u64, y: u64) void {
         if (x >= s.fb.width / 2 -| 110 and x < s.fb.width / 2 + 110 and y >= avatar_y -| 12 and y < avatar_y + 125) unlockScreen();
         return;
     }
+    if (clipboard_open) {
+        const bounds = clipboardBounds();
+        if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
+            if (clipboard.click(bounds, x - bounds.x, y - bounds.y)) clipboard_open = false;
+            return;
+        }
+        clipboard_open = false;
+    }
     if (s.task_switcher_open) {
         const card_w: u64 = @min(840, s.fb.width -| 8);
         const card_h: u64 = 112;
@@ -1959,10 +2014,6 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 .none => {},
                 .launch => launchAppByName(action.launch),
             };
-            return;
-        }
-        if (win.app == .clipboard_history and y >= win.y + 38) {
-            clipboard.click(win.*, x -| win.x, y -| win.y);
             return;
         }
         if (win.app == .disk_manager and y >= win.y + 38) {
@@ -2779,7 +2830,7 @@ pub fn drawWindow(index: usize) void {
         },
         .calculator => calculator.draw(win),
         .package_manager => package_ui.draw(win),
-        .clipboard_history => clipboard.draw(win),
+        .clipboard_history => {},
         .disk_manager => disk_manager.draw(win),
         .task_manager => drawTaskManager(index, win, cx, cy, text, muted, accent),
         .none => {},
@@ -2859,11 +2910,11 @@ pub fn drawActiveWindow() ?usize {
 }
 
 pub fn canDrawWindowRegion() bool {
-    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and !notification_center_open and desktop_menu == .none and !s.dragging;
+    return !s.screen_locked and !clipboard_open and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and !notification_center_open and desktop_menu == .none and !s.dragging;
 }
 
 pub fn canDrawDragRegion() bool {
-    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and !notification_center_open and desktop_menu == .none;
+    return !s.screen_locked and !clipboard_open and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and !notification_center_open and desktop_menu == .none;
 }
 
 pub fn drawDesktopRegion(x: u64, y: u64, w: u64, h: u64) void {
@@ -3430,6 +3481,7 @@ pub fn drawDock() void {
     }
     if (quick_settings_open) drawQuickSettings();
     if (notification_center_open) drawNotificationCenter();
+    if (clipboard_open) clipboard.draw(clipboardBounds());
 
     if (s.start_menu_open) {
         const bounds = startMenuBounds();
