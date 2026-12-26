@@ -16,6 +16,8 @@ NAMES = (
     "calculator", "package_manager", "clipboard_history", "disk_manager",
 )
 
+SYSTEM_NAMES = ("wifi", "wifi_off", "volume", "volume_muted", "notification", "ethernet", "battery")
+
 def main():
     data = bytearray()
     for name in NAMES:
@@ -25,6 +27,14 @@ def main():
         for r, g, b, a in image.getdata():
             data.extend((a, b, g, r))
     (ROOT / "assets" / "app-icons" / "icons.rgba").write_bytes(data)
+    system = bytearray()
+    for name in SYSTEM_NAMES:
+        source = ROOT / "assets" / "system-icons" / (name + ".svg")
+        png = resvg_py.svg_to_bytes(svg_path=str(source), width=64, height=64, skip_system_fonts=True)
+        image = Image.open(BytesIO(png)).convert("RGBA")
+        for r, g, b, a in image.getdata():
+            system.extend((a, b, g, r))
+    (ROOT / "assets" / "system-icons" / "icons.rgba").write_bytes(system)
     print(f"Generated {len(NAMES)} icons ({len(data)} bytes)")
 
 if __name__ == "__main__":

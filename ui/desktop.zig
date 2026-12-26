@@ -1,3 +1,4 @@
+const system_icons = @import("../graphics/system_icons.zig");
 const app_icons = @import("../graphics/app_icons.zig");
 const std = @import("std");
 const s = @import("../system/state.zig");
@@ -1761,7 +1762,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
             }
             return;
         }
-        if (!(y >= dockLayout().y and x >= taskbarTrayX() + dockMetric(38))) notification_center_open = false;
+        if (!(y >= dockLayout().y and x >= taskbarTrayX() + dockMetric(53))) notification_center_open = false;
     }
     if (quick_settings_open) {
         const bounds = quickSettingsBounds();
@@ -1955,7 +1956,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
     const dock = dockLayout();
     if (y >= dock.y and y < s.fb.height) {
         if (x >= taskbarTrayX()) {
-            if (x < taskbarTrayX() + dockMetric(38)) {
+            if (x < taskbarTrayX() + dockMetric(53)) {
                 quick_settings_open = !quick_settings_open;
                 notification_center_open = false;
             } else {
@@ -3248,7 +3249,7 @@ fn taskbarAppsWidth() u64 {
 }
 
 fn taskbarTrayX() u64 {
-    return s.fb.width -| dockMetric(138);
+    return s.fb.width -| dockMetric(174);
 }
 
 pub fn dockHoverState(x: u64, y: u64) u8 {
@@ -3319,21 +3320,20 @@ pub fn drawDock() void {
 
     const tray_x = taskbarTrayX();
     const tray_y = dock_y + (bar_height -| dockMetric(28)) / 2;
-    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(130), bar_height -| dockMetric(10), dockMetric(20), panel_edge);
-    canvas.fillRoundedRect(tray_x + 1, dock_y + dockMetric(6), dockMetric(128), bar_height -| dockMetric(12), dockMetric(19), panel);
-    // Wi-Fi signal, followed by the clock and date.
-    const wifi_x = tray_x + dockMetric(12);
-    canvas.fillRoundedRect(wifi_x, tray_y + dockMetric(6), dockMetric(18), dockMetric(3), dockMetric(1), white);
-    canvas.fillRoundedRect(wifi_x + dockMetric(3), tray_y + dockMetric(11), dockMetric(12), dockMetric(3), dockMetric(1), white);
-    canvas.fillRoundedRect(wifi_x + dockMetric(6), tray_y + dockMetric(16), dockMetric(6), dockMetric(3), dockMetric(1), white);
-    const clock_x = tray_x + dockMetric(38);
+    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(166), bar_height -| dockMetric(10), dockMetric(20), panel_edge);
+    canvas.fillRoundedRect(tray_x + 1, dock_y + dockMetric(6), dockMetric(164), bar_height -| dockMetric(12), dockMetric(19), panel);
+    const icon_y = tray_y + dockMetric(4);
+    system_icons.draw(if (wifi.adapters().len != 0) .wifi else .wifi_off, tray_x + dockMetric(7), icon_y, dockMetric(20), white);
+    system_icons.draw(if (audio.volume() == 0) .volume_muted else .volume, tray_x + dockMetric(30), icon_y, dockMetric(20), white);
+    system_icons.draw(.notification, tray_x + dockMetric(53), icon_y, dockMetric(20), white);
+    const clock_x = tray_x + dockMetric(76);
     const clock_w = dockMetric(84);
     const time = s.clock_time[0..@min(s.clock_time_len, s.clock_time.len)];
     font.drawTextCentered(clock_x, tray_y + dockMetric(3), clock_w, dockMetric(10), time, 1, white);
     font.drawTextCentered(clock_x, tray_y + dockMetric(15), clock_w, dockMetric(10), s.clock_date[0..], 1, white);
 
     if (notifications.unreadCount() != 0) {
-        canvas.fillRoundedRect(clock_x + clock_w -| dockMetric(2), dock_y + dockMetric(7), dockMetric(6), dockMetric(6), dockMetric(3), accent);
+        canvas.fillRoundedRect(tray_x + dockMetric(68), dock_y + dockMetric(8), dockMetric(6), dockMetric(6), dockMetric(3), accent);
     }
     if (quick_settings_open) drawQuickSettings();
     if (notification_center_open) drawNotificationCenter();
@@ -3392,7 +3392,8 @@ fn drawNotificationCenter() void {
     const muted = if (s.dark_theme) canvas.color(175, 178, 186) else canvas.color(90, 94, 103);
     canvas.fillRoundedRect(b.x, b.y, b.w, b.h, 14, edge);
     canvas.fillRoundedRect(b.x + 1, b.y + 1, b.w -| 2, b.h -| 2, 13, panel);
-    font.drawText(b.x + 14, b.y + 15, "Notifications", 1, ink);
+    system_icons.draw(.notification, b.x + 12, b.y + 10, 22, ink);
+    font.drawText(b.x + 40, b.y + 15, "Notifications", 1, ink);
     if (notifications.count() != 0) {
         canvas.fillRoundedRect(b.x + b.w -| 84, b.y + 8, 72, 28, 8, card);
         font.drawTextCentered(b.x + b.w -| 84, b.y + 8, 72, 28, "Clear all", 1, ink);
@@ -3480,7 +3481,8 @@ fn drawQuickSettings() void {
     const volume_w = bounds.w -| (volume_x - bounds.x) -| 12;
     canvas.fillRoundedRect(wifi_x, wifi_y, wifi_w, wifi_card_h, 8, card);
     canvas.fillRoundedRect(volume_x, wifi_y, volume_w, wifi_card_h, 8, card);
-    font.drawText(wifi_x + 10, bounds.y + 54, "Wi-Fi", 1, text);
+    system_icons.draw(if (wifi.adapters().len != 0) .wifi else .wifi_off, wifi_x + 8, bounds.y + 49, 20, text);
+    font.drawText(wifi_x + 32, bounds.y + 54, "Wi-Fi", 1, text);
     if (wifi.adapters().len != 0) {
         const device = wifi.adapters()[0];
         var details: [64]u8 = undefined;
@@ -3535,7 +3537,8 @@ fn drawQuickSettings() void {
     canvas.fillRoundedRect(scan_x, scan_y, 110, 26, 6, active);
     font.drawTextCentered(scan_x, scan_y + 5, 110, 16, "Scan networks", 1, if (s.dark_theme) canvas.color(30, 30, 32) else canvas.color(250, 250, 250));
 
-    font.drawText(volume_x + 18, bounds.y + 56, "Volume", 1, text);
+    system_icons.draw(if (audio.volume() == 0) .volume_muted else .volume, volume_x + 10, bounds.y + 50, 20, text);
+    font.drawText(volume_x + 34, bounds.y + 56, "Volume", 1, text);
     var volume_label: [5]u8 = undefined;
     const volume_text = std.fmt.bufPrint(&volume_label, "{d}%", .{audio.volume()}) catch "--%";
     font.drawText(volume_x + volume_w -| 42, bounds.y + 56, volume_text, 1, muted);
@@ -3548,5 +3551,6 @@ fn drawQuickSettings() void {
     canvas.fillRoundedRect(slider_x +| filled -| 5, slider_y -| 4, 13, 13, 6, active);
 
     const ethernet = if (!s.ethernet_present) "Ethernet: not detected" else if (!s.ethernet_link_up) "Ethernet: disconnected" else if (s.network_configured) "Ethernet: connected" else "Ethernet: getting address";
-    font.drawText(volume_x + 18, bounds.y + 138, ethernet, 1, muted);
+    system_icons.draw(.ethernet, volume_x + 12, bounds.y + 130, 20, muted);
+    font.drawText(volume_x + 36, bounds.y + 138, ethernet, 1, muted);
 }
