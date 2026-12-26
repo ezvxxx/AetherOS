@@ -2485,20 +2485,7 @@ pub fn drawWindow(index: usize) void {
                     if (isRenamingEntry(entry, parent)) {
                         drawInlineRename(tile_x + 2, tile_y + 62, cell_w -| 4, 18, text);
                     } else {
-                        if ((entry.attributes & 0x10) != 0) {
-                            const folder = canvas.color(226, 185, 91);
-                            canvas.fillRoundedRect(tile_x + cell_w / 2 -| 11, tile_y + 24, 34, 15, 2, folder);
-                            canvas.fillRoundedRect(tile_x + cell_w / 2 -| 9, tile_y + 20, 15, 7, 2, folder);
-                        } else {
-                            const name = entry.name[0..entry.name_len];
-                            const is_ath = std.mem.endsWith(u8, name, ".ath");
-                            const paper = if (is_ath) canvas.color(179, 155, 255) else canvas.color(223, 239, 250);
-                            canvas.fillRoundedRect(tile_x + cell_w / 2 -| 9, tile_y + 15, 20, 26, 3, paper);
-                            const ink = if (is_ath) canvas.color(96, 72, 170) else canvas.color(83, 143, 177);
-                            canvas.fillRect(tile_x + cell_w / 2 -| 5, tile_y + 22, 11, 2, ink);
-                            canvas.fillRect(tile_x + cell_w / 2 -| 5, tile_y + 27, 11, 2, ink);
-                            canvas.fillRect(tile_x + cell_w / 2 -| 5, tile_y + 32, 8, 2, ink);
-                        }
+                        drawEntryIcon(entry, tile_x + cell_w / 2 -| 22, tile_y + 8, 44);
                         const max_name: usize = @intCast(@max(1, (cell_w -| 12) / 6));
                         font.drawText(tile_x + 6, tile_y + 52, entry.name[0..@min(entry.name_len, max_name)], 1, text);
                     }
@@ -3020,7 +3007,6 @@ pub fn unlockScreen() void {
 
 fn drawDesktopShortcuts() void {
     const ink = if (s.dark_theme) canvas.color(242, 242, 242) else canvas.color(34, 34, 34);
-    const icon_bg = if (s.dark_theme) canvas.color(54, 54, 56) else canvas.color(224, 224, 224);
     const accent = if (s.dark_theme) canvas.color(220, 220, 220) else canvas.color(55, 55, 55);
     for (desktop_files[0..desktop_file_count], 0..) |entry, index| {
         const position = desktopFilePosition(index) orelse continue;
@@ -3030,17 +3016,7 @@ fn drawDesktopShortcuts() void {
             canvas.fillRoundedRect(position.x -| 4, position.y -| 4, desktop_item_width + 8, 76, 7, if (s.dark_theme) canvas.color(46, 48, 52) else canvas.color(241, 242, 244));
         }
         const icon_x = position.x + (desktop_item_width - s.desktop_icon_size) / 2;
-        canvas.fillRoundedRect(icon_x, position.y, s.desktop_icon_size, s.desktop_icon_size, @min(@as(u64, 10), s.desktop_icon_size / 4), icon_bg);
-        if ((entry.attributes & 0x10) != 0) {
-            font.drawTextCentered(icon_x, position.y, s.desktop_icon_size, s.desktop_icon_size, "DIR", 1, accent);
-        } else {
-            var extension_start: usize = 0;
-            for (title, 0..) |ch, i| if (ch == '.') {
-                extension_start = i + 1;
-            };
-            const extension = if (extension_start < title.len) title[extension_start..@min(title.len, extension_start + 3)] else title[0..@min(title.len, 3)];
-            font.drawTextCentered(icon_x, position.y, s.desktop_icon_size, s.desktop_icon_size, extension, 1, accent);
-        }
+        drawEntryIcon(entry, icon_x, position.y, s.desktop_icon_size);
         if (isRenamingEntry(entry, s.desktop_directory_cluster)) {
             drawInlineRename(position.x -| 4, position.y + s.desktop_icon_size + 6, desktop_item_width + 8, 18, ink);
         } else {
@@ -3206,6 +3182,28 @@ fn drawHex16(x: u64, y: u64, value: u16, ink: u32) void {
         const digit = digits[@intCast((value >> shift) & 0xf)];
         font.drawText(x + @as(u64, i) * 6, y, &.{digit}, 1, ink);
     }
+}
+
+fn drawEntryIcon(entry: fat32.Entry, x: u64, y: u64, size: u64) void {
+    if ((entry.attributes & 0x10) != 0) {
+        app_icons.draw(.files, x, y, size);
+        return;
+    }
+    const name = entry.name[0..entry.name_len];
+    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse name.len;
+    const ext = if (dot < name.len) name[dot + 1 ..] else "";
+    const eq = struct {
+        fn check(a: []const u8, b: []const u8) bool {
+            return std.ascii.eqlIgnoreCase(a, b);
+        }
+    }.check;
+    const icon: s.App = if (eq(ext, "ath")) .aether_runtime
+        else if (eq(ext, "zip")) .zip_tool
+        else if (eq(ext, "png") or eq(ext, "jpg") or eq(ext, "jpeg") or eq(ext, "bmp") or eq(ext, "webp") or eq(ext, "svg")) .image_viewer
+        else if (eq(ext, "wav") or eq(ext, "mp3") or eq(ext, "mp4") or eq(ext, "mkv")) .media_player
+        else if (eq(ext, "sh")) .terminal
+        else .editor;
+    app_icons.draw(icon, x, y, size);
 }
 
 fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: u32) void {
