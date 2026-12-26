@@ -3227,7 +3227,9 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
         .task_manager => canvas.color(73, 116, 156),
         .network_status => canvas.color(53, 143, 158),
         .about => canvas.color(92, 107, 176),
-        .calculator, .package_manager, .clipboard_history, .disk_manager => canvas.color(75, 133, 130),
+        .calculator, .clipboard_history => canvas.color(75, 133, 130),
+        .package_manager => canvas.color(169, 105, 48),
+        .disk_manager => canvas.color(69, 103, 148),
         .none => canvas.color(90, 100, 112),
     };
     const light = canvas.color(248, 250, 255);
@@ -3344,9 +3346,32 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
             canvas.fillRoundedRect(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, 9 * unit, light);
             font.drawTextCentered(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, "i", @intCast(unit), base);
         },
-        .package_manager, .clipboard_history, .disk_manager => {
-            const glyph: []const u8 = switch (app) { .package_manager => "P", .clipboard_history => "C", else => "D" };
-            font.drawTextCentered(x, y, size, size, glyph, @intCast(unit), light);
+        .package_manager => {
+            // A cardboard parcel with a folded lid and sealing tape.
+            const gold = canvas.color(245, 185, 101);
+            const side = canvas.color(205, 139, 67);
+            const tape = canvas.color(255, 224, 164);
+            canvas.fillRoundedRect(x + 5 * unit, y + 10 * unit, 16 * unit, 12 * unit, 2 * unit, side);
+            canvas.fillRect(x + 5 * unit, y + 10 * unit, 10 * unit, 10 * unit, gold);
+            for (0..5) |row| {
+                const r: u64 = @intCast(row);
+                canvas.fillRect(x + (9 - r) * unit, y + (5 + r) * unit, (9 + 2 * r) * unit, unit, gold);
+            }
+            canvas.fillRect(x + 11 * unit, y + 6 * unit, 3 * unit, 5 * unit, tape);
+            canvas.fillRect(x + 11 * unit, y + 11 * unit, 3 * unit, 5 * unit, tape);
+            canvas.fillRect(x + 7 * unit, y + 18 * unit, 4 * unit, unit, side);
+        },
+        .disk_manager => {
+            const metal = canvas.color(208, 222, 237);
+            const steel = canvas.color(112, 140, 172);
+            canvas.fillRoundedRect(x + 5 * unit, y + 4 * unit, 16 * unit, 19 * unit, 3 * unit, metal);
+            canvas.fillRoundedRect(x + 8 * unit, y + 6 * unit, 10 * unit, 10 * unit, 5 * unit, steel);
+            canvas.fillRoundedRect(x + 11 * unit, y + 9 * unit, 4 * unit, 4 * unit, 2 * unit, light);
+            canvas.fillRect(x + 8 * unit, y + 18 * unit, 10 * unit, 2 * unit, dark);
+            canvas.fillRoundedRect(x + 16 * unit, y + 18 * unit, 2 * unit, 2 * unit, unit, canvas.color(70, 210, 145));
+        },
+        .clipboard_history => {
+            font.drawTextCentered(x, y, size, size, "C", @intCast(unit), light);
         },
         .calculator => {
             canvas.fillRoundedRect(x + 5 * unit, y + 3 * unit, 16 * unit, 20 * unit, 3 * unit, light);
