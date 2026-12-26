@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f8fb">
+  <meta name="description" content="Meet AetherOS: an experimental 64-bit operating system written in Zig, with a custom UEFI bootloader, graphical desktop, native apps, and downloadable QEMU ISO.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://aether-os.lol/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="AetherOS">
+  <meta property="og:title" content="AetherOS — Experimental 64-bit OS in Zig">
+  <meta property="og:description" content="Explore AetherOS, an experimental x86-64 operating system written in Zig. Try the pre-release ISO in QEMU or build native .ath apps.">
+  <meta property="og:url" content="https://aether-os.lol/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="AetherOS — Experimental 64-bit OS in Zig">
+  <meta name="twitter:description" content="Explore AetherOS, an experimental x86-64 operating system written in Zig. Try the pre-release ISO in QEMU or build native .ath apps.">
+  <title>AetherOS — Experimental 64-bit Operating System in Zig</title>
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "name": "AetherOS",
+      "alternateName": "Aether OS",
+      "url": "https://aether-os.lol/",
+      "description": "An experimental 64-bit x86 operating system written in Zig."
+    }
+  </script>
+  <script>(function(){let theme=(document.cookie.match(/(?:^|;\s*)aether-theme=(dark|light)(?:;|$)/)||[])[1]||"";if(theme!=="dark"&&theme!=="light"){try{theme=localStorage.getItem("aether-theme")||""}catch{}}document.documentElement.dataset.theme=theme==="dark"?"dark":"light"})()</script>
+  <link rel="icon" href="assets/aetheros-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"><script src="script.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header"><nav class="nav shell" aria-label="Main navigation">
+<a class="brand" href="#top"><img src="assets/aetheros-logo.svg" alt="" width="36" height="36"><span>Aether<span>OS</span></span></a>
+<button class="menu-toggle" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation"><i></i><i></i></button>
+<div class="nav-links" id="nav-links"><a href="#features">Explore</a><a href="#release-notes">What’s new</a><a href="#news">News</a><a href="https://forum.aether-os.lol/" target="_blank" rel="noreferrer">Forum ↗</a><a href="#developer">For developers</a><a href="#getting-started">Get started</a></div>
+<button class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false"><span class="theme-icon" aria-hidden="true">☾</span><span class="theme-label">Dark</span></button>
+<a class="nav-github" href="https://github.com/ezvxxx/AetherOS" target="_blank" rel="noreferrer">GitHub <b>↗</b></a>
+</nav></header>
+<main id="main">
+<section class="hero shell" id="top"><div class="hero-copy">
+<div class="eyebrow"><i></i>Final Windseed preview <span>·</span> <b>0.1.0-pre.5</b></div>
+  <h1>AetherOS<br><em>Windseed.</em></h1>
+<p class="hero-text">The final Windseed preview brings a refreshed desktop, new SVG icons, expanded filesystem support and a more responsive window system to AetherOS.</p>
+<div class="hero-actions"><a class="button primary" href="https://github.com/ezvxxx/AetherOS/releases/tag/0.1.0-pre.5" target="_blank" rel="noreferrer">Get the latest ISO <span>↗</span></a><a class="button quiet" href="#features">Explore AetherOS <span>↓</span></a></div>
+<div class="hero-meta"><span>Written in <b>Zig</b></span><i></i><span>Built for <b>x86-64</b></span><i></i><span>Best tried in <b>QEMU</b></span></div>
+</div>
+<div class="hero-art" aria-label="Illustrated preview of the AetherOS desktop"><div class="orbit orbit-a"></div><div class="orbit orbit-b"></div>
+<div class="desktop"><div class="desktop-bg">
+<div class="desktop-top"><span class="mini-brand">A</span><b>AetherOS</b><span class="preview-clock">12:42 PM&nbsp;&nbsp;·&nbsp;&nbsp;Dec 12</span></div>
+<div class="shortcuts"><span><b>▤</b>Files</span><span><b>⌘</b>Terminal</span><span><b>▧</b>Browser</span></div>
+<div class="explorer"><div class="explorer-title"><div><i></i><i></i><i></i></div><span>Files</span><b>···</b></div>
+<div class="explorer-body"><aside><small>FAVORITES</small><span>⌂ &nbsp; Home</span><span>◷ &nbsp; Recent</span><small>LOCATIONS</small><span class="active">▣ &nbsp; Aether disk</span></aside>
+<div class="files"><div class="path">Home <b>›</b> Documents <span>Search files</span></div><div class="file-grid"><div><b class="folder">▰</b><span>Projects</span></div><div><b class="folder">▰</b><span>Pictures</span></div><div><b class="doc">A</b><span>Welcome.ath</span></div><div><b class="doc blue">▤</b><span>Notes.txt</span></div></div></div></div></div>
+<div class="dock"><b>A</b><i>▤</i><i>⌘</i><i>◉</i><span></span><i>⚙</i></div><div class="cursor"></div></div><div class="caption"><span><i></i>AetherOS desktop</span><small>Concept preview</small></div></div>
+<div class="float-note"><b>⌘</b><span><strong>Your OS. Your language.</strong><small>Build native apps with AetherLang</small></span></div><div class="spark spark-a">✳</div><div class="spark spark-b">✳</div>
+</div></section>
+<div class="ticker"><div><span>64-bit from the ground up</span><i>✳</i><span>Written in Zig</span><i>✳</i><span>Own UEFI loader</span><i>✳</i><span>Native .ath apps</span><i>✳</i><span>Made to be explored</span><i>✳</i><span>64-bit from the ground up</span><i>✳</i><span>Written in Zig</span><i>✳</i><span>Own UEFI loader</span><i>✳</i><span>Native .ath apps</span><i>✳</i><span>Made to be explored</span></div></div>
+<section class="section shell" id="features"><div class="section-heading"><div><p class="kicker">AETHEROS, TODAY</p><h2>Small beginnings.<br><em>Real foundations.</em></h2></div><p>Not a mock desktop. A real x86-64 OS project with a boot path, a kernel, storage, and apps that run on the system.</p></div>
+<div class="features">
+<article class="feature boot"><div class="card-label">01 / BOOT <span>↗</span></div><div class="boot-art"><div><b>A</b></div><i></i><i></i><i></i></div><h3>Boot your own way.</h3><p>A custom 64-bit UEFI boot path gets AetherOS from firmware to its own Zig kernel.</p><small>x86-64 <b>·</b> UEFI</small></article>
+<article class="feature desktop-card"><div class="card-label">02 / DESKTOP <span>▱</span></div><div class="mini-screen"><div class="mountain"></div><div class="mini-editor"><div><i></i><i></i><i></i><span>Text Editor</span></div><hr><hr><hr></div><div class="mini-dock"><i></i><i></i><i></i><i></i></div></div><h3>A desktop that’s yours.</h3><p>Open windows, browse files, write in the terminal, and make the space feel like your own.</p><small>Desktop <b>·</b> Built-in apps</small></article>
+<article class="feature storage"><div class="card-label">03 / STORAGE <span>▤</span></div><div class="disk-art"><div class="disk d1"></div><div class="disk d2"></div><div class="disk d3"><span>DATA</span><b>128</b><small>MB</small></div><div class="usb-label">FILESYSTEMS <span>IN DEVELOPMENT</span></div></div><h3>Files stay yours.</h3><p>Explore FAT32, FAT16, exFAT and ext2 support alongside experimental APFS. USB mass storage remains experimental.</p><small>FAT32 <b>·</b> FAT16 <b>·</b> exFAT <b>·</b> ext2</small></article>
+<article class="feature apps"><div class="card-label">04 / APP ECOSYSTEM <span>{ }</span></div><div class="app-tiles"><div>λ<small>Studio</small></div><div>▦<small>Files</small></div><div>⌘<small>Terminal</small></div><div>◉<small>Browser</small></div></div><h3>Apps, made for Aether.</h3><p>Write native <code>.ath</code> apps in AetherLang and build them right inside AetherLang Studio.</p><small>AetherLang <b>·</b> .ath</small></article>
+</div></section>
+<section class="news-section" id="news"><div class="section shell"><div class="section-heading"><div><p class="kicker">FROM THE PROJECT</p><h2>Notes from<br><em>the workbench.</em></h2></div><a class="inline-link news-all" href="https://github.com/ezvxxx/AetherOS/commits/main" target="_blank" rel="noreferrer">All development updates <b>↗</b></a></div>
+<div class="news-grid"><article class="news-card news-featured"><div class="news-art"><div class="news-window"><span><i></i><i></i><i></i></span><b>AetherOS</b><small>Windseed</small></div><div class="news-orbit"></div></div><div class="news-copy"><div class="news-meta"><span>RELEASE</span><span>0.1.0-pre.5</span></div><h3>Windseed reaches its final preview.</h3><p>Pre.5 closes the Windseed series with a redesigned interface, improved window rendering, clipboard history and broader storage support. Download the ISO and explore the changes below.</p><a href="https://github.com/ezvxxx/AetherOS/releases/tag/0.1.0-pre.5" target="_blank" rel="noreferrer">Open the release <b>↗</b></a></div></article>
+<article class="news-card"><div class="news-symbol theme-symbol">◐</div><div class="news-copy"><div class="news-meta"><span>DESKTOP</span><span>Personalization</span></div><h3>A redesigned workspace.</h3><p>New SVG app and system icons, a refreshed taskbar, improved lock screen and shared window frames give the desktop a more consistent look.</p><a href="https://github.com/ezvxxx/AetherOS/commits/main" target="_blank" rel="noreferrer">Follow development <b>↗</b></a></div></article>
+<article class="news-card"><div class="news-symbol forum-symbol">✳</div><div class="news-copy"><div class="news-meta"><span>COMMUNITY</span><span>Forum</span></div><h3>Talk AetherOS with the community.</h3><p>Share ideas, ask for help, and follow project discussions on the AetherOS forum.</p><a href="https://forum.aether-os.lol/" target="_blank" rel="noreferrer">Visit forum.aether-os.lol <b>↗</b></a></div></article></div>
+<div class="community-strip"><div><span class="community-mark">A</span><span><b>Building AetherOS?</b><small>Join the conversation or help shape what comes next.</small></span></div><a class="button primary" href="https://forum.aether-os.lol/" target="_blank" rel="noreferrer">Open the forum <span>↗</span></a></div>
+</div></section>
+<section class="release-notes section shell" id="release-notes"><div class="section-heading"><div><p class="kicker">RELEASE 0.1.0-PRE.5</p><h2>What changed<br><em>in Windseed.</em></h2></div><p>The final preview in the Windseed series brings together desktop polish and system improvements.</p></div>
+<div class="release-grid">
+<article><b>01 / Interface</b><h3>New visual language</h3><p>Custom SVG icons for built-in apps, files and system indicators. Updated taskbar layout, window frames and 10 px default Inter text.</p></article>
+<article><b>02 / Desktop</b><h3>Everyday tools</h3><p>Open clipboard history with Athr+V. Explore the notification center, calculator, package manager and disk inspector.</p></article>
+<article><b>03 / Formats</b><h3>More ways to open files</h3><p>Image support includes PNG, JPEG, WebP, BMP and SVG. Media tools cover WAV, MP3 and experimental MP4/MKV video. ZIP tools handle archives.</p></article>
+<article><b>04 / Storage</b><h3>More filesystem support</h3><p>FAT16 directory and write operations and native exFAT join FAT32 and ext2. APFS and USB storage remain experimental.</p></article>
+</div><p class="release-foot">Windseed is an experimental pre-release. Try it in QEMU and report issues on <a href="https://github.com/ezvxxx/AetherOS/issues">GitHub</a>.</p></section>
+<section class="developer" id="developer"><div class="developer-inner shell"><div><p class="kicker light">MADE TO BE BUILT ON</p><h2>Write an app.<br><em>Make it yours.</em></h2><p>AetherLang borrows the clarity of Zig and gives your program access to AetherOS graphics, UI, files, and system information.</p><a class="inline-link" href="https://github.com/ezvxxx/AetherOS/blob/main/docs/aetherlang-api.md" target="_blank" rel="noreferrer">Read the AetherLang SDK <b>↗</b></a></div>
+<div class="code-window"><div class="code-head"><div><i></i><i></i><i></i></div><span>hello.ath</span><small>AETHERLANG</small></div><div class="code-content"><aside>01<br>02<br>03<br>04<br>05<br>06<br>07</aside><pre><code><b>app</b> <u>"Hello"</u>
+
+<b>const</b> std = <strong>@import</strong>(<u>"std"</u>);
+
+std.graphics.clear(<i>0xf4f6fb</i>);
+std.ui.panel(<i>20</i>, <i>20</i>, <i>260</i>, <i>120</i>, <i>0xffffff</i>);
+std.ui.label(<i>36</i>, <i>40</i>, <i>0x3456a4</i>, <u>"Hello from AetherOS!"</u>);</code></pre></div><div class="code-foot"><span><i></i> app.ath</span><span>compiled for AetherOS <b>↗</b></span></div></div></div></section>
+<section class="section shell get-started" id="getting-started"><div class="section-heading"><div><p class="kicker">TAKE IT FOR A SPIN</p><h2>Up and running<br><em>in a few steps.</em></h2></div><p>AetherOS is experimental. The easiest way to try it is in QEMU, where it can’t touch your computer’s disks.</p></div>
+<div class="steps"><article><b>01</b><div><h3>Get the ISO</h3><p>Download the latest pre-release from GitHub.</p><a href="https://github.com/ezvxxx/AetherOS/releases/tag/0.1.0-pre.5" target="_blank" rel="noreferrer">Open release ↗</a></div></article><article><b>02</b><div><h3>Build it yourself</h3><p>On Windows, install Zig 0.17.x and xorriso, then run:</p><div class="command"><code>.\build.ps1 -Iso</code><button class="copy" data-copy=".\build.ps1 -Iso">Copy</button></div></div></article><article><b>03</b><div><h3>Run in QEMU</h3><p>Use the project’s UEFI firmware and virtual disks.</p><a href="#qemu-command">Copy the run command ↓</a></div></article></div>
+<div class="qemu" id="qemu-command"><div class="qemu-head"><span><b>›_</b> Windows PowerShell · QEMU + UEFI</span><button class="copy" data-copy="qemu-system-x86_64.exe -machine pc -cpu max -m 1024M -drive if=pflash,format=raw,unit=0,readonly=on,file=build/uefi-code.fd -drive if=pflash,format=raw,unit=1,file=build/uefi-vars.fd -device VGA,edid=on,xres=1920,yres=1080 -netdev user,id=net0 -device e1000,netdev=net0 -drive file=build/aether-disk-ext2.img,format=raw,if=ide,index=0 -drive file=build/aether-disk.img,format=raw,if=ide,index=1 -cdrom build/aetheros.iso -boot order=d">Copy command</button></div><pre><code>qemu-system-x86_64.exe -machine pc -cpu max -m 1024M -drive if=pflash,format=raw,unit=0,readonly=on,file=build/uefi-code.fd -drive if=pflash,format=raw,unit=1,file=build/uefi-vars.fd -device VGA,edid=on,xres=1920,yres=1080 -netdev user,id=net0 -device e1000,netdev=net0 -drive file=build/aether-disk-ext2.img,format=raw,if=ide,index=0 -drive file=build/aether-disk.img,format=raw,if=ide,index=1 -cdrom build/aetheros.iso -boot order=d</code></pre><p>Run from the AetherOS project folder after building. This default command leaves USB storage disconnected while xHCI mass-storage support is experimental.</p></div></section>
+<section class="closing shell"><img src="assets/aetheros-logo.svg" alt="" width="56" height="56"><p class="kicker">THE PROJECT IS OPEN</p><h2>There’s more to build.</h2><p>Explore the source, try the pre-release, or help shape what AetherOS becomes.</p><div><a class="button primary" href="https://github.com/ezvxxx/AetherOS" target="_blank" rel="noreferrer">Explore on GitHub <span>↗</span></a><a class="button quiet" href="https://github.com/ezvxxx/AetherOS/releases" target="_blank" rel="noreferrer">All releases <span>↗</span></a></div><i class="closing-orbit left"></i><i class="closing-orbit right"></i></section>
+</main>
+<footer class="footer shell"><a class="brand" href="#top"><img src="assets/aetheros-logo.svg" alt="" width="30" height="30"><span>Aether<span>OS</span></span></a><span>Experimental x86-64 OS · Written in Zig</span><div class="footer-links"><a href="https://forum.aether-os.lol/" target="_blank" rel="noreferrer">Forum ↗</a><a href="https://github.com/ezvxxx/AetherOS" target="_blank" rel="noreferrer">Source on GitHub ↗</a></div></footer>
+<div class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
