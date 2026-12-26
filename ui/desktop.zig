@@ -2369,6 +2369,9 @@ pub fn drawWindow(index: usize) void {
     canvas.fillRoundedRect(win.x, win.y, win.w, win.h, if (is_files) 10 else 6, border);
     canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, if (is_files) 9 else 5, panel);
     canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, if (is_files) 8 else 5, title);
+    // Shared content frame for built-in and AetherLang windows.
+    canvas.fillRoundedRect(win.x + 7, win.y + 33, win.w -| 14, win.h -| 40, 6, border);
+    canvas.fillRoundedRect(win.x + 8, win.y + 34, win.w -| 16, win.h -| 42, 5, panel);
     canvas.fillRoundedRect(win.x + 12, win.y + 9, 12, 12, 6, canvas.color(255, 95, 86));
     canvas.fillRoundedRect(win.x + 30, win.y + 9, 12, 12, 6, canvas.color(255, 189, 46));
     canvas.fillRoundedRect(win.x + 48, win.y + 9, 12, 12, 6, canvas.color(39, 201, 63));
@@ -2808,7 +2811,6 @@ pub fn drawWindow(index: usize) void {
             }
         },
         .aether_runtime => {
-            canvas.fillRect(win.x + 8, win.y + 34, win.w -| 16, win.h -| 42, if (s.dark_theme) canvas.color(15, 15, 15) else canvas.color(236, 236, 236));
             const rendered = if (win.task_id != 0)
                 aetherlang.drawTask(win.task_id, win.x + 12, win.y + 38, win.w -| 24, win.h -| 50)
             else blk: {
@@ -2824,16 +2826,7 @@ pub fn drawWindow(index: usize) void {
         .task_manager => drawTaskManager(index, win, cx, cy, text, muted, accent),
         .none => {},
     }
-    if (!win.maximized and s.active_window == @as(i8, @intCast(index))) {
-        const grip = if (s.dark_theme) canvas.color(130, 130, 130) else canvas.color(150, 150, 150);
-        for (0..4) |diagonal| {
-            for (0..diagonal + 1) |step| {
-                const d: u64 = @intCast(diagonal);
-                const st: u64 = @intCast(step);
-                canvas.putPixel(win.x + win.w -| 3 -| d + st, win.y + win.h -| 2 -| st, grip);
-            }
-        }
-    }
+
 }
 
 fn drawTaskManager(manager_index: usize, win: s.Window, cx: u64, cy: u64, text: u32, muted: u32, accent: u32) void {
