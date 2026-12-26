@@ -142,7 +142,7 @@ pub fn drawText(x: u64, y: u64, text: []const u8, scale: u64, ink: u32) void {
 
 fn uiPixelSize(scale: u64) u8 {
     if (scale == 0) return 0;
-    if (scale == 1) return 12;
+    if (scale == 1) return 10;
     return @as(u8, @intCast(@min(scale, 4))) * 10;
 }
 
@@ -541,4 +541,5 @@ pub fn drawIPv4(x: u64, y: u64, address: [4]u8, ink: u32) void {
     }
     drawText(x, y, text[0..length], 1, ink);
 }
+
 
