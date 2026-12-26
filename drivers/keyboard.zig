@@ -17,6 +17,7 @@ const search = @import("../apps/search.zig");
 const aetherlang = @import("../apps/aetherlang.zig");
 const zip_tool = @import("../apps/zip_tool.zig");
 const std = @import("std");
+const clipboard_history = @import("../apps/clipboard_history.zig");
 const calculator = @import("../apps/calculator.zig");
 
 pub var active_window_only_update = false;
@@ -225,6 +226,7 @@ fn copyActiveSelection(terminal: bool) void {
         s.clipboard_len = @min(range.last - range.first, s.clipboard.len);
         if (s.clipboard_len != 0) @memcpy(s.clipboard[0..s.clipboard_len], s.editor_buffer[range.first .. range.first + s.clipboard_len]);
     }
+    clipboard_history.record(s.clipboard[0..s.clipboard_len]);
 }
 
 fn pasteClipboard(terminal: bool) void {
@@ -802,6 +804,12 @@ pub fn pollKeyboard() bool {
             continue;
         }
         if (editing and ctrl and !extended and (code == 0x14 or code == 0x11 or code == 0x0f)) continue;
+        if (s.keyboard_win_mask != 0 and !extended and code == 0x2f) {
+            s.keyboard_win_used = true;
+            desktop.launchApp(.clipboard_history);
+            changed = true;
+            continue;
+        }
         if (s.keyboard_win_mask != 0 and !extended and code == 0x12) {
             s.keyboard_win_used = true;
             desktop.launchApp(.files);
@@ -1030,7 +1038,10 @@ pub fn pollKeyboard() bool {
                     continue;
                 },
                 0x2e => { // Ctrl+C
-                    if (browsing and address_editing) browser.copyAddressToClipboard() else copyActiveSelection(terminal);
+                    if (browsing and address_editing) {
+                        browser.copyAddressToClipboard();
+                        clipboard_history.record(s.clipboard[0..s.clipboard_len]);
+                    } else copyActiveSelection(terminal);
                     changed = true;
                     continue;
                 },
@@ -1041,7 +1052,10 @@ pub fn pollKeyboard() bool {
                     continue;
                 },
                 0x2d => { // Ctrl+X
-                    if (browsing and address_editing) browser.copyAddressToClipboard() else copyActiveSelection(terminal);
+                    if (browsing and address_editing) {
+                        browser.copyAddressToClipboard();
+                        clipboard_history.record(s.clipboard[0..s.clipboard_len]);
+                    } else copyActiveSelection(terminal);
                     if (terminal) _ = deleteTerminalSelection() else if (editing) _ = editor.deleteSelection();
                     if (browsing and address_editing) browser.deleteAddressSelection();
                     changed = true;

@@ -25,10 +25,14 @@ const zip_tool = @import("../apps/zip_tool.zig");
 const search = @import("../apps/search.zig");
 const brand = @import("../graphics/brand.zig");
 const calculator = @import("../apps/calculator.zig");
+const packages = @import("../apps/package_manager.zig");
+const package_ui = @import("../apps/package_manager_ui.zig");
+const clipboard = @import("../apps/clipboard_history.zig");
+const disk_manager = @import("../apps/disk_manager.zig");
 
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
-const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about, .calculator };
+const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about, .calculator, .package_manager, .clipboard_history, .disk_manager };
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
 const shortcut_capacity = 12;
@@ -668,39 +672,10 @@ fn isWallpaperFile(entry: fat32.Entry) bool {
 fn installAetherApp(entry: fat32.Entry, source_directory: u32) void {
     if (!s.fs_mounted or !isAthFile(entry)) return;
     const name = entry.name[0..entry.name_len];
-    const length = fat32.readFileAt(source_directory, name, &aetherlang.artifact) orelse {
-        notifications.show("Could not read this .ath package");
-        return;
-    };
-    if (aetherlang.inspectPackage(aetherlang.artifact[0..length]) == null) {
-        notifications.show("This .ath package is invalid");
-        return;
-    }
-    const root = fat32.rootCluster();
-    const home = fat32.changeDirectory(root, "home") orelse {
-        notifications.show("Could not find the home directory");
-        return;
-    };
-    const account = s.account_name[0..nameLen(&s.account_name)];
-    const account_directory = fat32.changeDirectory(home, account) orelse {
-        notifications.show("Could not find the active account folder");
-        return;
-    };
-    var apps_directory = fat32.changeDirectory(account_directory, "Applications");
-    if (apps_directory == null) {
-        if (!fat32.makeDirectory(account_directory, "Applications")) {
-            notifications.show("Could not create the Applications folder");
-            return;
-        }
-        apps_directory = fat32.changeDirectory(account_directory, "Applications");
-    }
-    const target_directory = apps_directory orelse {
-        notifications.show("Could not open the Applications folder");
-        return;
-    };
-    if (fat32.writeFileAt(target_directory, name, aetherlang.artifact[0..length])) {
+    if (packages.install(source_directory, name)) {
+        package_ui.refresh();
         notifications.show("App installed in Home/Applications");
-    } else notifications.show("Could not install this app");
+    } else notifications.show("Could not install this .ath package");
 }
 
 pub fn handleMouseRightClick(x: u64, y: u64) void {
@@ -1082,6 +1057,9 @@ pub fn appSlot(app: s.App) usize {
         .network_status => 14,
         .about => 15,
         .calculator => 24,
+        .package_manager => 25,
+        .clipboard_history => 26,
+        .disk_manager => 27,
         .none => 0,
     };
 }
@@ -1105,6 +1083,9 @@ pub fn appTitle(app: s.App) []const u8 {
         .network_status => "Network Status",
         .about => "About AetherOS",
         .calculator => "Calculator",
+        .package_manager => "Package Manager",
+        .clipboard_history => "Clipboard History",
+        .disk_manager => "Disk Manager",
         .none => "AetherOS",
     };
 }
@@ -1132,6 +1113,8 @@ pub fn launchApp(app: s.App) void {
         launchBuiltinAthApp("About AetherOS", aetherlang.about_image);
         return;
     }
+    if (app == .package_manager) package_ui.refresh();
+    if (app == .disk_manager) disk_manager.reset();
     const index = appSlot(app);
     const win = &s.windows[index];
     if (win.open and !win.minimized) {
@@ -1753,7 +1736,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
         const bounds = startMenuBounds();
         if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
             const offset_y = y - bounds.y;
-            if (offset_y >= 326 and offset_y < 374) {
+            if (offset_y >= 386 and offset_y < 434) {
                 const action = @min(@as(usize, 3), @as(usize, @intCast((x - bounds.x -| 12) / 180)));
                 if (action == 0) {
                     s.start_menu_open = false;
@@ -1775,7 +1758,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 acpi.reboot();
                 return;
             }
-            if (offset_y >= 76 and offset_y < 316 and x >= bounds.x + 14) {
+            if (offset_y >= 76 and offset_y < 376 and x >= bounds.x + 14) {
                 const row: usize = @intCast((offset_y - 76) / 60);
                 const col: usize = @intCast((x - bounds.x - 14) / 174);
                 const target_index = row * 4 + col;
@@ -1976,6 +1959,30 @@ pub fn handleMousePress(x: u64, y: u64) void {
                 .none => {},
                 .launch => launchAppByName(action.launch),
             };
+            return;
+        }
+        if (win.app == .clipboard_history and y >= win.y + 38) {
+            clipboard.click(win.*, x -| win.x, y -| win.y);
+            return;
+        }
+        if (win.app == .disk_manager and y >= win.y + 38) {
+            disk_manager.click(win.*, x -| win.x, y -| win.y);
+            return;
+        }
+        if (win.app == .package_manager and y >= win.y + 38) {
+            switch (package_ui.click(win.*, x -| win.x, y -| win.y)) {
+                .none => {},
+                .removed => notifications.show("Package uninstalled"),
+                .failed => notifications.show("Could not uninstall package"),
+                .run => |name| {
+                    if (packages.run(name)) |pid| {
+                        if (!openAetherTaskWindow(pid)) {
+                            _ = aetherlang.terminateTask(pid);
+                            notifications.show("No free app window");
+                        }
+                    } else notifications.show("Could not start package");
+                },
+            }
             return;
         }
         if (win.app == .calculator and y >= win.y + 38) {
@@ -2771,6 +2778,9 @@ pub fn drawWindow(index: usize) void {
             if (!rendered) font.drawText(cx, cy, "This .ath task has ended", 1, canvas.color(220, 70, 70));
         },
         .calculator => calculator.draw(win),
+        .package_manager => package_ui.draw(win),
+        .clipboard_history => clipboard.draw(win),
+        .disk_manager => disk_manager.draw(win),
         .task_manager => drawTaskManager(index, win, cx, cy, text, muted, accent),
         .none => {},
     }
@@ -3166,7 +3176,7 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
         .task_manager => canvas.color(73, 116, 156),
         .network_status => canvas.color(53, 143, 158),
         .about => canvas.color(92, 107, 176),
-        .calculator => canvas.color(75, 133, 130),
+        .calculator, .package_manager, .clipboard_history, .disk_manager => canvas.color(75, 133, 130),
         .none => canvas.color(90, 100, 112),
     };
     const light = canvas.color(248, 250, 255);
@@ -3282,6 +3292,10 @@ fn drawAppIcon(origin_x: u64, origin_y: u64, size: u64, app: s.App, foreground: 
         .about => {
             canvas.fillRoundedRect(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, 9 * unit, light);
             font.drawTextCentered(x + 4 * unit, y + 4 * unit, 18 * unit, 18 * unit, "i", @intCast(unit), base);
+        },
+        .package_manager, .clipboard_history, .disk_manager => {
+            const glyph: []const u8 = switch (app) { .package_manager => "P", .clipboard_history => "C", else => "D" };
+            font.drawTextCentered(x, y, size, size, glyph, @intCast(unit), light);
         },
         .calculator => {
             canvas.fillRoundedRect(x + 5 * unit, y + 3 * unit, 16 * unit, 20 * unit, 3 * unit, light);
@@ -3441,7 +3455,7 @@ pub fn drawDock() void {
             filtered_index += 1;
         }
         if (filtered_index == 0) font.drawText(start_x + 18, menu_y + 92, "No matching apps", 1, muted);
-        const action_y = menu_y + 326;
+        const action_y = menu_y + 386;
         const action_labels = [_][]const u8{ "Lock", "Sleep", "Shut down", "Restart" };
         for (action_labels, 0..) |label, i| {
             const action_x = start_x + 12 + @as(u64, @intCast(i)) * 180;
@@ -3509,7 +3523,7 @@ const StartMenuBounds = struct { x: u64, y: u64, w: u64, h: u64 };
 fn startMenuBounds() StartMenuBounds {
     const dock = dockLayout();
     const w = @min(@as(u64, 760), s.fb.width -| 16);
-    const h: u64 = 384;
+    const h: u64 = 444;
     const x: u64 = 8;
     const y = dock.y -| h -| 8;
     return .{ .x = x, .y = y, .w = w, .h = h };

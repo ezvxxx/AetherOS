@@ -1,5 +1,6 @@
 //! AetherLang compiler, standard-library resolver and safe app bytecode runtime.
 const std = @import("std");
+const clipboard_history = @import("clipboard_history.zig");
 const canvas = @import("../graphics/canvas.zig");
 const bmp = @import("../graphics/bmp.zig");
 const font = @import("../graphics/font.zig");
@@ -1914,6 +1915,7 @@ fn dispatchButton(task: *AppTask, id: u8) RuntimeAction {
                         state.clipboard = @splat(0);
                         state.clipboard_len = @min(value.len, state.clipboard.len);
                         @memcpy(state.clipboard[0..state.clipboard_len], value[0..state.clipboard_len]);
+                        clipboard_history.record(state.clipboard[0..state.clipboard_len]);
                         notifications.show("Copied to clipboard");
                     }
                 } else if (hasPermission(task, permission_app_launch)) return .{ .launch = value };

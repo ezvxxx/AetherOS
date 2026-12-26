@@ -13,7 +13,7 @@ pub var mouse_buttons: u8 = 0;
 pub var mouse_packet_size: u8 = 3;
 pub var mouse_clicked: u8 = 0;
 pub var scroll_offset: i32 = 0;
-pub const App = enum(u8) { none, files, settings, terminal, editor, system, browser, image_viewer, game, accounts, aether_studio, aether_runtime, media_player, zip_tool, task_manager, network_status, about, calculator };
+pub const App = enum(u8) { none, files, settings, terminal, editor, system, browser, image_viewer, game, accounts, aether_studio, aether_runtime, media_player, zip_tool, task_manager, network_status, about, calculator, package_manager, clipboard_history, disk_manager };
 pub const Window = struct {
     app: App = .none,
     x: u64 = 0,
@@ -27,7 +27,7 @@ pub const Window = struct {
     task_id: u32 = 0,
 };
 // Slots 0..15 belong to built-in apps; 16..23 are independent .ath app windows.
-pub var windows = [_]Window{ .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{} };
+pub var windows = [_]Window{ .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{}, .{} };
 pub var active_window: i8 = -1;
 pub var start_menu_open = false;
 pub var screen_locked = false;

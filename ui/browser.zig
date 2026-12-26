@@ -1,5 +1,6 @@
 //! Bounded HTTP browser with a graphical HTML flow, CSS box styling and media.
 const std = @import("std");
+const clipboard_history = @import("../apps/clipboard_history.zig");
 const s = @import("../system/state.zig");
 const canvas = @import("../graphics/canvas.zig");
 const font = @import("../graphics/font.zig");
@@ -1015,6 +1016,7 @@ pub fn documentTitle() []const u8 {
 pub fn copyAddressToClipboard() void {
     s.clipboard_len = @min(address_len, s.clipboard.len);
     @memcpy(s.clipboard[0..s.clipboard_len], address[0..s.clipboard_len]);
+    clipboard_history.record(s.clipboard[0..s.clipboard_len]);
 }
 
 pub fn deleteAddressSelection() void {
