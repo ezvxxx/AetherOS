@@ -7,11 +7,63 @@ var text: [96]u8 = @splat(0);
 var text_len: usize = 0;
 var expires_at: u64 = 0;
 
+pub const history_capacity = 16;
+pub const Entry = struct {
+    message: [96]u8 = @splat(0),
+    len: usize = 0,
+    time: [8]u8 = @splat(0),
+    time_len: usize = 0,
+    tick: u64 = 0,
+};
+var history: [history_capacity]Entry = @splat(.{});
+var history_head: usize = 0;
+var history_len: usize = 0;
+var unread: usize = 0;
+
+/// Entries are returned newest first.
+pub fn count() usize { return history_len; }
+pub fn unreadCount() usize { return unread; }
+pub fn markRead() void { unread = 0; }
+pub fn entry(index: usize) ?Entry {
+    if (index >= history_len) return null;
+    return history[(history_head + history_capacity - 1 - index) % history_capacity];
+}
+pub fn remove(index: usize) void {
+    if (index >= history_len) return;
+    var i = index;
+    while (i + 1 < history_len) : (i += 1) {
+        const dst = (history_head + history_capacity - 1 - i) % history_capacity;
+        const src = (history_head + history_capacity - 2 - i) % history_capacity;
+        history[dst] = history[src];
+    }
+    history_head = (history_head + history_capacity - 1) % history_capacity;
+    history[history_head] = .{};
+    history_len -= 1;
+    unread = @min(unread, history_len);
+}
+pub fn clearHistory() void {
+    history = @splat(.{});
+    history_head = 0;
+    history_len = 0;
+    unread = 0;
+    text_len = 0;
+}
+
 pub fn show(message: []const u8) void {
     text_len = @min(message.len, text.len);
     @memset(&text, 0);
     @memcpy(text[0..text_len], message[0..text_len]);
     expires_at = s.uptime() + 600;
+    var item = Entry{ .len = text_len, .tick = s.uptime() };
+    @memcpy(item.message[0..text_len], text[0..text_len]);
+    if (s.clock_valid) {
+        item.time_len = @min(s.clock_time_len, item.time.len);
+        @memcpy(item.time[0..item.time_len], s.clock_time[0..item.time_len]);
+    }
+    history[history_head] = item;
+    history_head = (history_head + 1) % history_capacity;
+    history_len = @min(history_len + 1, history_capacity);
+    unread = @min(unread + 1, history_capacity);
 }
 
 pub fn update() bool {

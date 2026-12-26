@@ -47,6 +47,10 @@ const DesktopMenu = enum { none, background, shortcut, desktop_file, explorer_en
 const app_task_first_slot = 16;
 var task_manager_selection: ?usize = null;
 var quick_settings_open = false;
+var notification_center_open = false;
+var notification_page: usize = 0;
+var previous_volume: u8 = 50;
+const notification_page_size: usize = 4;
 var volume_slider_dragging = false;
 var studio_examples_open = false;
 var studio_completion_selected: usize = 0;
@@ -1680,6 +1684,42 @@ pub fn handleMousePress(x: u64, y: u64) void {
         return;
     }
     if (renaming_file) return;
+    if (notification_center_open) {
+        const bounds = notificationCenterBounds();
+        if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
+            const dy = y - bounds.y;
+            if (dy >= bounds.h -| 78 and dy < bounds.h -| 38) {
+                if (x < bounds.x + bounds.w / 2) {
+                    if (audio.volume() == 0) {
+                        audio.setVolume(previous_volume);
+                    } else {
+                        previous_volume = audio.volume();
+                        audio.setVolume(0);
+                    }
+                } else {
+                    notification_center_open = false;
+                    quick_settings_open = true;
+                }
+            } else if (dy < 42 and x >= bounds.x + bounds.w -| 90) {
+                notifications.clearHistory();
+                notification_page = 0;
+            } else if (dy >= bounds.h -| 34) {
+                if (x < bounds.x + bounds.w / 2) {
+                    notification_page -|= 1;
+                } else if ((notification_page + 1) * notification_page_size < notifications.count()) {
+                    notification_page += 1;
+                }
+            } else if (dy >= 44 and dy < bounds.h -| 78) {
+                const index = notification_page * notification_page_size + @as(usize, @intCast((dy - 44) / 68));
+                if (index < notifications.count()) {
+                    notifications.remove(index);
+                    if (notification_page > 0 and notification_page * notification_page_size >= notifications.count()) notification_page -= 1;
+                }
+            }
+            return;
+        }
+        if (!(y >= dockLayout().y and x >= taskbarTrayX() + dockMetric(38))) notification_center_open = false;
+    }
     if (quick_settings_open) {
         const bounds = quickSettingsBounds();
         if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
@@ -1872,7 +1912,16 @@ pub fn handleMousePress(x: u64, y: u64) void {
     const dock = dockLayout();
     if (y >= dock.y and y < s.fb.height) {
         if (x >= taskbarTrayX()) {
-            quick_settings_open = !quick_settings_open;
+            if (x < taskbarTrayX() + dockMetric(38)) {
+                quick_settings_open = !quick_settings_open;
+                notification_center_open = false;
+            } else {
+                notification_center_open = !notification_center_open;
+                quick_settings_open = false;
+                notification_page = 0;
+                if (notification_center_open) notifications.markRead();
+            }
+            s.start_menu_open = false;
             return;
         }
         const center_x = taskbarCenterX();
@@ -2791,11 +2840,11 @@ pub fn drawActiveWindow() ?usize {
 }
 
 pub fn canDrawWindowRegion() bool {
-    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and desktop_menu == .none and !s.dragging;
+    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and !notification_center_open and desktop_menu == .none and !s.dragging;
 }
 
 pub fn canDrawDragRegion() bool {
-    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and desktop_menu == .none;
+    return !s.screen_locked and !s.start_menu_open and !s.task_switcher_open and !quick_settings_open and !notification_center_open and desktop_menu == .none;
 }
 
 pub fn drawDesktopRegion(x: u64, y: u64, w: u64, h: u64) void {
@@ -3345,7 +3394,11 @@ pub fn drawDock() void {
     font.drawTextCentered(clock_x, tray_y + dockMetric(3), clock_w, dockMetric(10), time, 1, white);
     font.drawTextCentered(clock_x, tray_y + dockMetric(15), clock_w, dockMetric(10), s.clock_date[0..], 1, white);
 
+    if (notifications.unreadCount() != 0) {
+        canvas.fillRoundedRect(clock_x + clock_w -| dockMetric(2), dock_y + dockMetric(7), dockMetric(6), dockMetric(6), dockMetric(3), accent);
+    }
     if (quick_settings_open) drawQuickSettings();
+    if (notification_center_open) drawNotificationCenter();
 
     if (s.start_menu_open) {
         const bounds = startMenuBounds();
@@ -3380,6 +3433,56 @@ pub fn drawDock() void {
             font.drawTextCentered(action_x, action_y + 14, 168, 16, label, 1, if (enabled) white else muted);
         }
     }
+}
+
+const NotificationBounds = struct { x: u64, y: u64, w: u64, h: u64 };
+
+fn notificationCenterBounds() NotificationBounds {
+    const w = @min(@as(u64, 380), s.fb.width -| 16);
+    const dock = dockLayout();
+    const h = @min(@as(u64, 398), dock.y -| 16);
+    return .{ .x = s.fb.width -| w -| 8, .y = dock.y -| h -| 8, .w = w, .h = h };
+}
+
+fn drawNotificationCenter() void {
+    const b = notificationCenterBounds();
+    const panel = if (s.dark_theme) canvas.color(30, 31, 35) else canvas.color(250, 250, 252);
+    const card = if (s.dark_theme) canvas.color(44, 46, 51) else canvas.color(237, 238, 242);
+    const edge = if (s.dark_theme) canvas.color(75, 77, 84) else canvas.color(205, 207, 214);
+    const ink = if (s.dark_theme) canvas.color(245, 245, 247) else canvas.color(30, 32, 38);
+    const muted = if (s.dark_theme) canvas.color(175, 178, 186) else canvas.color(90, 94, 103);
+    canvas.fillRoundedRect(b.x, b.y, b.w, b.h, 14, edge);
+    canvas.fillRoundedRect(b.x + 1, b.y + 1, b.w -| 2, b.h -| 2, 13, panel);
+    font.drawText(b.x + 14, b.y + 15, "Notifications", 1, ink);
+    if (notifications.count() != 0) {
+        canvas.fillRoundedRect(b.x + b.w -| 84, b.y + 8, 72, 28, 8, card);
+        font.drawTextCentered(b.x + b.w -| 84, b.y + 8, 72, 28, "Clear all", 1, ink);
+    } else {
+        font.drawTextCentered(b.x, b.y + b.h / 2 -| 8, b.w, 16, "No notifications", 1, muted);
+    }
+    for (0..notification_page_size) |row| {
+        const item = notifications.entry(notification_page * notification_page_size + row) orelse break;
+        const y = b.y + 44 + @as(u64, @intCast(row)) * 68;
+        if (y + 62 > b.y + b.h -| 78) break;
+        canvas.fillRoundedRect(b.x + 10, y, b.w -| 20, 62, 9, card);
+        font.drawText(b.x + 20, y + 8, "AetherOS", 1, muted);
+        if (item.time_len != 0) font.drawText(b.x + 100, y + 8, item.time[0..item.time_len], 1, muted);
+        font.drawText(b.x + b.w -| 28, y + 8, "X", 1, muted);
+        const body = item.message[0..item.len];
+        const chars: usize = @intCast(@max(@as(u64, 1), (b.w -| 40) / 6));
+        const first = @min(body.len, chars);
+        font.drawText(b.x + 20, y + 26, body[0..first], 1, ink);
+        if (first < body.len) font.drawText(b.x + 20, y + 39, body[first..@min(body.len, first + chars)], 1, ink);
+    }
+    const quick_y = b.y + b.h -| 76;
+    const half = (b.w -| 30) / 2;
+    canvas.fillRoundedRect(b.x + 10, quick_y, half, 32, 8, card);
+    canvas.fillRoundedRect(b.x + 20 + half, quick_y, half, 32, 8, card);
+    font.drawTextCentered(b.x + 10, quick_y, half, 32, if (audio.volume() == 0) "Unmute" else "Mute", 1, ink);
+    font.drawTextCentered(b.x + 20 + half, quick_y, half, 32, "Network settings", 1, ink);
+    const footer = b.y + b.h -| 26;
+    if (notification_page > 0) font.drawText(b.x + 16, footer, "Previous", 1, muted);
+    if ((notification_page + 1) * notification_page_size < notifications.count()) font.drawText(b.x + b.w -| 46, footer, "Next", 1, muted);
 }
 
 const QuickSettingsBounds = struct { x: u64, y: u64, w: u64, h: u64 };
