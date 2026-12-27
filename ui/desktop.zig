@@ -25,7 +25,6 @@ const aetherlang = @import("../apps/aetherlang.zig");
 const media_player = @import("../apps/media_player.zig");
 const zip_tool = @import("../apps/zip_tool.zig");
 const search = @import("../apps/search.zig");
-const brand = @import("../graphics/brand.zig");
 const calculator = @import("../apps/calculator.zig");
 const packages = @import("../apps/package_manager.zig");
 const package_ui = @import("../apps/package_manager_ui.zig");
@@ -34,6 +33,8 @@ const disk_manager = @import("../apps/disk_manager.zig");
 
 pub var start_search: [40]u8 = @splat(0);
 pub var start_search_len: usize = 0;
+var start_all_apps = false;
+var start_power_open = false;
 const menu_apps = [_]s.App{ .terminal, .files, .settings, .editor, .system, .browser, .image_viewer, .game, .accounts, .aether_studio, .media_player, .zip_tool, .task_manager, .network_status, .about, .calculator, .package_manager, .disk_manager };
 
 const Shortcut = struct { app: s.App, x: u64, y: u64, name: [32]u8 = @splat(0), name_len: u8 = 0 };
@@ -663,8 +664,227 @@ fn isAthFile(entry: fat32.Entry) bool {
     return (entry.attributes & 0x10) == 0 and entry.name_len >= 4 and std.ascii.eqlIgnoreCase(entry.name[entry.name_len - 4 .. entry.name_len], ".ath");
 }
 
-fn explorerEntryMenuRows() usize {
-    return 6 + @as(usize, @intFromBool(isWallpaperFile(explorer_target))) + @as(usize, @intFromBool(isAthFile(explorer_target)));
+const MenuItem = enum { open, rename, cut, copy, delete, properties, wallpaper, install_app, new_shortcut, new_folder, new_file, paste, remove, separator };
+
+fn menuItemLabel(item: MenuItem) []const u8 {
+    return switch (item) {
+        .open => "Open",
+        .rename => "Rename",
+        .cut => "Cut",
+        .copy => "Copy",
+        .delete => "Delete",
+        .properties => "Properties",
+        .wallpaper => "Set as wallpaper",
+        .install_app => "Install App",
+        .new_shortcut => "New shortcut",
+        .new_folder => "New folder",
+        .new_file => "New file",
+        .paste => "Paste",
+        .remove => "Remove",
+        .separator => "",
+    };
+}
+
+fn menuItemHeight(item: MenuItem) u64 {
+    return if (item == .separator) 9 else 30;
+}
+
+var menu_item_buffer: [12]MenuItem = undefined;
+
+fn desktopMenuItems() []const MenuItem {
+    var count: usize = 0;
+    const buffer = &menu_item_buffer;
+    switch (desktop_menu) {
+        .explorer_entry => {
+            buffer[count] = .open;
+            count += 1;
+            buffer[count] = .rename;
+            count += 1;
+            buffer[count] = .separator;
+            count += 1;
+            buffer[count] = .cut;
+            count += 1;
+            buffer[count] = .copy;
+            count += 1;
+            buffer[count] = .separator;
+            count += 1;
+            buffer[count] = .delete;
+            count += 1;
+            buffer[count] = .properties;
+            count += 1;
+            if (isWallpaperFile(explorer_target)) {
+                buffer[count] = .wallpaper;
+                count += 1;
+            }
+            if (isAthFile(explorer_target)) {
+                buffer[count] = .install_app;
+                count += 1;
+            }
+        },
+        .background => {
+            buffer[count] = .new_shortcut;
+            count += 1;
+            buffer[count] = .new_folder;
+            count += 1;
+            buffer[count] = .new_file;
+            count += 1;
+            buffer[count] = .separator;
+            count += 1;
+            buffer[count] = .paste;
+            count += 1;
+        },
+        .explorer_background => {
+            if (file_clipboard != null) {
+                buffer[count] = .paste;
+                count += 1;
+            }
+        },
+        .shortcut => {
+            buffer[count] = .open;
+            count += 1;
+            buffer[count] = .rename;
+            count += 1;
+            buffer[count] = .separator;
+            count += 1;
+            buffer[count] = .remove;
+            count += 1;
+        },
+        .desktop_file => {
+            buffer[count] = .open;
+            count += 1;
+            buffer[count] = .rename;
+            count += 1;
+            buffer[count] = .separator;
+            count += 1;
+            buffer[count] = .cut;
+            count += 1;
+            buffer[count] = .copy;
+            count += 1;
+            buffer[count] = .separator;
+            count += 1;
+            buffer[count] = .delete;
+            count += 1;
+            buffer[count] = .properties;
+            count += 1;
+        },
+        .app_picker, .none => {},
+    }
+    return buffer[0..count];
+}
+
+fn desktopMenuHeight() u64 {
+    if (desktop_menu == .app_picker) return @as(u64, @intCast(menu_apps.len)) * 24;
+    var height: u64 = 0;
+    for (desktopMenuItems()) |item| height += menuItemHeight(item);
+    return height;
+}
+fn handleDesktopMenuItem(menu: DesktopMenu, item: MenuItem) void {
+    switch (menu) {
+        .explorer_entry => {
+            switch (item) {
+                .open => {
+                    const target_name = explorer_target.name[0..explorer_target.name_len];
+                    if ((explorer_target.attributes & 0x10) != 0) {
+                        if (fat32.changeDirectory(explorer_target_directory, target_name)) |next| {
+                            s.fs_current_directory = next;
+                            if (s.fs_current_path_len > 1 and s.fs_current_path_len < s.fs_current_path.len) {
+                                s.fs_current_path[s.fs_current_path_len] = '/';
+                                s.fs_current_path_len += 1;
+                            }
+                            const copy_len = @min(target_name.len, s.fs_current_path.len -| s.fs_current_path_len);
+                            @memcpy(s.fs_current_path[s.fs_current_path_len..][0..copy_len], target_name[0..copy_len]);
+                            s.fs_current_path_len += copy_len;
+                            refreshFileViews();
+                        }
+                    } else openFile(target_name, explorer_target_directory);
+                },
+                .rename => beginFileRename(explorer_target, explorer_target_directory),
+                .cut, .copy => {
+                    file_clipboard = .{ .entry = explorer_target, .directory = explorer_target_directory, .cut = item == .cut };
+                    notifications.show(if (item == .cut) "Item ready to move" else "Item copied to clipboard");
+                },
+                .delete => {
+                    if (!fat32.deleteEntryAt(explorer_target_directory, explorer_target.name[0..explorer_target.name_len])) {
+                        notifications.show("Could not delete the file or folder");
+                    }
+                    refreshFileViews();
+                },
+                .properties => openProperties(explorer_target),
+                .wallpaper => {
+                    if (image_loader.setDesktopWallpaperFromDisk(explorer_target.name[0..explorer_target.name_len], explorer_target_directory)) {
+                        notifications.show("Wallpaper updated");
+                    } else notifications.show("Could not set wallpaper");
+                },
+                .install_app => installAetherApp(explorer_target, explorer_target_directory),
+                else => {},
+            }
+        },
+        .background => {
+            switch (item) {
+                .new_shortcut => {
+                    desktop_menu = .app_picker;
+                    desktop_menu_y = @min(desktop_menu_y, s.fb.height -| desktopMenuHeight() -| 4);
+                    return;
+                },
+                .new_folder => createDesktopEntry(true),
+                .new_file => createDesktopEntry(false),
+                .paste => _ = pasteClipboardInto(s.desktop_directory_cluster),
+                else => {},
+            }
+        },
+        .explorer_background => {
+            if (item == .paste) _ = pasteClipboardInto(s.fs_current_directory);
+        },
+        .shortcut => {
+            switch (item) {
+                .open => openShortcut(menu_shortcut),
+                .rename => beginShortcutRename(menu_shortcut),
+                .remove => {
+                    if (menu_shortcut < shortcut_count) {
+                        for (menu_shortcut..shortcut_count - 1) |i| shortcuts[i] = shortcuts[i + 1];
+                        shortcut_count -= 1;
+                        if (selected_shortcut) |selected| {
+                            selected_shortcut = if (selected == menu_shortcut) null else if (selected > menu_shortcut) selected - 1 else selected;
+                        }
+                        last_shortcut_click = null;
+                        saveShortcuts();
+                    }
+                },
+                else => {},
+            }
+        },
+        .desktop_file => {
+            switch (item) {
+                .open => openDesktopFile(menu_file),
+                .rename => {
+                    if (menu_file < desktop_file_count) beginFileRename(desktop_files[menu_file], s.desktop_directory_cluster);
+                },
+                .cut, .copy => {
+                    if (menu_file < desktop_file_count) {
+                        file_clipboard = .{ .entry = desktop_files[menu_file], .directory = s.desktop_directory_cluster, .cut = item == .cut };
+                        notifications.show(if (item == .cut) "Item ready to move" else "Item copied to clipboard");
+                    }
+                },
+                .delete => {
+                    if (menu_file < desktop_file_count) {
+                        const entry = desktop_files[menu_file];
+                        if (fat32.deleteEntryAt(s.desktop_directory_cluster, entry.name[0..entry.name_len])) {
+                            refreshDesktopFiles();
+                            selected_shortcut = null;
+                        } else {
+                            notifications.show("Could not remove this desktop item");
+                        }
+                    }
+                },
+                .properties => {
+                    if (menu_file < desktop_file_count) openProperties(desktop_files[menu_file]);
+                },
+                else => {},
+            }
+        },
+        .app_picker, .none => {},
+    }
+    desktop_menu = .none;
 }
 
 fn isWallpaperFile(entry: fat32.Entry) bool {
@@ -696,16 +916,16 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
         const row = filesEntryAt(win, x, y, count) orelse {
             s.active_window = @intCast(index);
             menu_x = @min(x, s.fb.width -| 174);
-            desktop_menu_y = @min(y, s.fb.height -| 54);
             desktop_menu = .explorer_background;
+            desktop_menu_y = @min(y, s.fb.height -| desktopMenuHeight());
             return;
         };
         if (search.query_len != 0) {
             if (row >= search.result_count) {
                 s.active_window = @intCast(index);
                 menu_x = @min(x, s.fb.width -| 174);
-                desktop_menu_y = @min(y, s.fb.height -| 54);
                 desktop_menu = .explorer_background;
+                desktop_menu_y = @min(y, s.fb.height -| desktopMenuHeight());
                 return;
             }
             explorer_target = search.results[row].entry;
@@ -714,8 +934,8 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
             if (row >= s.fs_entry_count) {
                 s.active_window = @intCast(index);
                 menu_x = @min(x, s.fb.width -| 174);
-                desktop_menu_y = @min(y, s.fb.height -| 54);
                 desktop_menu = .explorer_background;
+                desktop_menu_y = @min(y, s.fb.height -| desktopMenuHeight());
                 return;
             }
             explorer_target = s.fs_entries[row];
@@ -723,13 +943,12 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
         }
         s.active_window = @intCast(index);
         menu_x = @min(x, s.fb.width -| 174);
-        desktop_menu_y = @min(y, s.fb.height -| @as(u64, @intCast(explorerEntryMenuRows())) * 30);
         desktop_menu = .explorer_entry;
+        desktop_menu_y = @min(y, s.fb.height -| desktopMenuHeight());
         return;
     }
     refreshDesktopFiles();
     menu_x = @min(x, s.fb.width -| 174);
-    desktop_menu_y = @min(y, s.fb.height -| 184);
     if (desktopFileAt(x, y)) |index| {
         menu_file = index;
         desktop_menu = .desktop_file;
@@ -742,6 +961,7 @@ pub fn handleMouseRightClick(x: u64, y: u64) void {
         pending_shortcut_y = position.y;
         desktop_menu = .background;
     }
+    desktop_menu_y = @min(y, s.fb.height -| desktopMenuHeight() -| 4);
 }
 
 fn filesSidebarWidth(win: s.Window) u64 {
@@ -1071,6 +1291,8 @@ pub fn toggleStartMenu() void {
     s.start_menu_open = !s.start_menu_open;
     start_search = @splat(0);
     start_search_len = 0;
+    start_all_apps = false;
+    start_power_open = false;
 }
 
 pub fn startMenuSubmit() void {
@@ -1531,7 +1753,7 @@ pub fn drawTaskSwitcher() void {
     const selected_tile = if (s.dark_theme) canvas.color(72, 72, 74) else canvas.color(220, 220, 220);
     const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(28, 28, 28);
     const muted = if (s.dark_theme) canvas.color(165, 165, 165) else canvas.color(105, 105, 105);
-    const accent = if (s.dark_theme) canvas.color(205, 205, 205) else canvas.color(55, 55, 55);
+    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
     canvas.fillRoundedRect(x, y, @min(card_w, s.fb.width -| x), @min(card_h, s.fb.height -| y), 12, panel);
     font.drawText(x + 14, y + 12, "Switch window", 1, accent);
     for (s.windows, 0..) |win, index| {
@@ -1762,7 +1984,7 @@ pub fn handleMousePress(x: u64, y: u64) void {
             }
             return;
         }
-        if (!(y >= dockLayout().y and x >= taskbarTrayX() + dockMetric(53))) notification_center_open = false;
+        if (!(y >= dockLayout().y and x >= taskbarClockX())) notification_center_open = false;
     }
     if (quick_settings_open) {
         const bounds = quickSettingsBounds();
@@ -1789,165 +2011,29 @@ pub fn handleMousePress(x: u64, y: u64) void {
         }
         quick_settings_open = false;
     }
-    if (s.start_menu_open) {
-        const bounds = startMenuBounds();
-        if (x >= bounds.x and x < bounds.x + bounds.w and y >= bounds.y and y < bounds.y + bounds.h) {
-            const offset_y = y - bounds.y;
-            if (offset_y >= 386 and offset_y < 434) {
-                const action = @min(@as(usize, 3), @as(usize, @intCast((x - bounds.x -| 12) / 180)));
-                if (action == 0) {
-                    s.start_menu_open = false;
-                    s.screen_locked = true;
-                    return;
-                }
-                if (action == 1) {
-                    s.start_menu_open = false;
-                    if (!acpi.sleep()) notifications.show("Sleep is unavailable on this firmware");
-                    return;
-                }
-                if (action == 2) {
-                    if (!acpi.canShutdown()) return;
-                    s.start_menu_open = false;
-                    acpi.shutdown();
-                    return;
-                }
-                s.start_menu_open = false;
-                acpi.reboot();
-                return;
-            }
-            if (offset_y >= 76 and offset_y < 376 and x >= bounds.x + 14) {
-                const row: usize = @intCast((offset_y - 76) / 60);
-                const col: usize = @intCast((x - bounds.x - 14) / 174);
-                const target_index = row * 4 + col;
-                var filtered_index: usize = 0;
-                for (menu_apps) |app| {
-                    if (!appMatches(app)) continue;
-                    if (filtered_index == target_index) {
-                        launchApp(app);
-                        start_search = @splat(0);
-                        start_search_len = 0;
-                        return;
-                    }
-                    filtered_index += 1;
-                }
-            }
-            return;
-        }
-        s.start_menu_open = false;
-    }
+    if (s.start_menu_open and handleStartMenuClick(x, y)) return;
 
     if (desktop_menu != .none) {
         const menu_w: u64 = 164;
-        const row_h: u64 = if (desktop_menu == .app_picker) 24 else 30;
-        const rows: usize = switch (desktop_menu) {
-            .background => 4,
-            .shortcut => 3,
-            .explorer_entry => explorerEntryMenuRows(),
-            .explorer_background => if (file_clipboard != null) 1 else 0,
-            .desktop_file => 6,
-            .app_picker => menu_apps.len,
-            .none => 0,
-        };
-        if (x >= menu_x and x < menu_x + menu_w and y >= desktop_menu_y and y < desktop_menu_y + @as(u64, @intCast(rows)) * row_h) {
-            const row: usize = @intCast((y - desktop_menu_y) / row_h);
-            switch (desktop_menu) {
-                .explorer_entry => {
-                    if (row == 0) {
-                        const target_name = explorer_target.name[0..explorer_target.name_len];
-                        if ((explorer_target.attributes & 0x10) != 0) {
-                            if (fat32.changeDirectory(explorer_target_directory, target_name)) |next| {
-                                s.fs_current_directory = next;
-                                if (s.fs_current_path_len > 1 and s.fs_current_path_len < s.fs_current_path.len) {
-                                    s.fs_current_path[s.fs_current_path_len] = '/';
-                                    s.fs_current_path_len += 1;
-                                }
-                                const copy_len = @min(target_name.len, s.fs_current_path.len -| s.fs_current_path_len);
-                                @memcpy(s.fs_current_path[s.fs_current_path_len..][0..copy_len], target_name[0..copy_len]);
-                                s.fs_current_path_len += copy_len;
-                                refreshFileViews();
-                            }
-                        } else openFile(target_name, explorer_target_directory);
-                    } else if (row == 1) {
-                        beginFileRename(explorer_target, explorer_target_directory);
-                    } else if (row == 2 or row == 3) {
-                        file_clipboard = .{ .entry = explorer_target, .directory = explorer_target_directory, .cut = row == 2 };
-                        notifications.show(if (row == 2) "Item ready to move" else "Item copied to clipboard");
-                    } else if (row == 4) {
-                        if (!fat32.deleteEntryAt(explorer_target_directory, explorer_target.name[0..explorer_target.name_len])) {
-                            notifications.show("Could not delete the file or folder");
-                        }
-                        refreshFileViews();
-                    } else if (row == 5) {
-                        openProperties(explorer_target);
-                    } else if (isWallpaperFile(explorer_target) and row == 6) {
-                        if (image_loader.setDesktopWallpaperFromDisk(explorer_target.name[0..explorer_target.name_len], explorer_target_directory)) {
-                            notifications.show("Wallpaper updated");
-                        } else notifications.show("Could not set wallpaper");
-                    } else if (isAthFile(explorer_target) and row == 6 + @as(usize, @intFromBool(isWallpaperFile(explorer_target)))) {
-                        installAetherApp(explorer_target, explorer_target_directory);
-                    }
-                    desktop_menu = .none;
-                },
-                .background => {
-                    if (row == 0) {
-                        desktop_menu = .app_picker;
-                        desktop_menu_y = @min(desktop_menu_y, s.fb.height -| 342);
-                    } else if (row == 1 or row == 2) {
-                        createDesktopEntry(row == 1);
-                        desktop_menu = .none;
-                    } else {
-                        _ = pasteClipboardInto(s.desktop_directory_cluster);
-                        desktop_menu = .none;
-                    }
-                },
-                .explorer_background => {
-                    _ = pasteClipboardInto(s.fs_current_directory);
-                    desktop_menu = .none;
-                },
-                .shortcut => {
-                    if (row == 0) {
-                        openShortcut(menu_shortcut);
-                        desktop_menu = .none;
-                    } else if (row == 1) {
-                        beginShortcutRename(menu_shortcut);
-                    } else if (menu_shortcut < shortcut_count) {
-                        for (menu_shortcut..shortcut_count - 1) |i| shortcuts[i] = shortcuts[i + 1];
-                        shortcut_count -= 1;
-                        if (selected_shortcut) |selected| {
-                            selected_shortcut = if (selected == menu_shortcut) null else if (selected > menu_shortcut) selected - 1 else selected;
-                        }
-                        last_shortcut_click = null;
-                        saveShortcuts();
-                        desktop_menu = .none;
-                    }
-                },
-                .app_picker => {
-                    if (row < menu_apps.len) addShortcut(menu_apps[row], pending_shortcut_x, pending_shortcut_y);
-                    desktop_menu = .none;
-                },
-                .desktop_file => {
-                    if (row == 0) {
-                        openDesktopFile(menu_file);
-                    } else if (row == 1 and menu_file < desktop_file_count) {
-                        beginFileRename(desktop_files[menu_file], s.desktop_directory_cluster);
-                    } else if ((row == 2 or row == 3) and menu_file < desktop_file_count) {
-                        file_clipboard = .{ .entry = desktop_files[menu_file], .directory = s.desktop_directory_cluster, .cut = row == 2 };
-                        notifications.show(if (row == 2) "Item ready to move" else "Item copied to clipboard");
-                    } else if (row == 4 and menu_file < desktop_file_count) {
-                        const entry = desktop_files[menu_file];
-                        if (fat32.deleteEntryAt(s.desktop_directory_cluster, entry.name[0..entry.name_len])) {
-                            refreshDesktopFiles();
-                            selected_shortcut = null;
-                        } else {
-                            notifications.show("Could not remove this desktop item");
-                        }
-                    } else if (row == 5 and menu_file < desktop_file_count) {
-                        openProperties(desktop_files[menu_file]);
-                    }
-                    desktop_menu = .none;
-                },
-                .none => {},
+        const menu_height = desktopMenuHeight();
+        if (x >= menu_x and x < menu_x + menu_w and y >= desktop_menu_y and y < desktop_menu_y + menu_height) {
+            if (desktop_menu == .app_picker) {
+                const row: usize = @intCast((y - desktop_menu_y) / 24);
+                if (row < menu_apps.len) addShortcut(menu_apps[row], pending_shortcut_x, pending_shortcut_y);
+                desktop_menu = .none;
+                return;
             }
+            var cursor_y = desktop_menu_y;
+            var selected_item: ?MenuItem = null;
+            for (desktopMenuItems()) |item| {
+                const item_h = menuItemHeight(item);
+                if (item != .separator and y >= cursor_y and y < cursor_y + item_h) {
+                    selected_item = item;
+                    break;
+                }
+                cursor_y += item_h;
+            }
+            if (selected_item) |item| handleDesktopMenuItem(desktop_menu, item);
             return;
         }
         desktop_menu = .none;
@@ -1955,32 +2041,55 @@ pub fn handleMousePress(x: u64, y: u64) void {
 
     const dock = dockLayout();
     if (y >= dock.y and y < s.fb.height) {
-        if (x >= taskbarTrayX()) {
-            if (x < taskbarTrayX() + dockMetric(53)) {
-                quick_settings_open = !quick_settings_open;
-                notification_center_open = false;
-            } else {
-                notification_center_open = !notification_center_open;
-                quick_settings_open = false;
-                notification_page = 0;
-                if (notification_center_open) notifications.markRead();
-            }
+        if (x >= taskbarShowDesktopX()) {
+            toggleShowDesktop();
+            return;
+        }
+        if (x >= taskbarClockX()) {
+            notification_center_open = !notification_center_open;
+            quick_settings_open = false;
+            notification_page = 0;
+            if (notification_center_open) notifications.markRead();
             s.start_menu_open = false;
             return;
         }
-        const center_x = taskbarCenterX();
-        if (x >= center_x and x < center_x + dockMetric(36)) {
-            toggleStartMenu();
-            return;
-        }
-        const app_start = taskbarAppsX();
-        for (taskbar_apps, 0..) |app, index| {
-            const app_x = app_start + @as(u64, @intCast(index)) * dockMetric(44);
-            if (x >= app_x and x < app_x + dockMetric(36)) {
-                launchApp(app);
+        for (0..3) |i| {
+            const ix = taskbarTrayIconX(i);
+            if (x >= ix -| dockMetric(4) and x < ix + taskbarTrayIconSize() + dockMetric(4)) {
+                quick_settings_open = !quick_settings_open;
+                notification_center_open = false;
+                s.start_menu_open = false;
                 return;
             }
         }
+        const button_size = taskbarButtonSize();
+        const button_y = taskbarButtonY();
+        const in_buttons_y = y >= button_y and y < button_y + button_size;
+        if (in_buttons_y and x >= taskbarStartX() and x < taskbarStartX() + button_size) {
+            toggleStartMenu();
+            return;
+        }
+        if (in_buttons_y and x >= taskbarSearchX() and x < taskbarSearchX() + button_size) {
+            toggleStartMenu();
+            return;
+        }
+        if (in_buttons_y and x >= taskbarTaskViewX() and x < taskbarTaskViewX() + button_size) {
+            s.task_switcher_open = !s.task_switcher_open;
+            s.task_switcher_window = -1;
+            s.start_menu_open = false;
+            return;
+        }
+        if (in_buttons_y) {
+            const app_start = taskbarAppsX();
+            for (taskbar_apps, 0..) |app, index| {
+                const app_x = app_start + @as(u64, @intCast(index)) * taskbarButtonStep();
+                if (x >= app_x and x < app_x + button_size) {
+                    launchApp(app);
+                    return;
+                }
+            }
+        }
+        return;
     }
 
     // Active window is painted last, so check it first when hit-testing.
@@ -2298,15 +2407,14 @@ pub fn handleMousePress(x: u64, y: u64) void {
             return;
         }
         if (y < win.y + 30) {
-            const title_x = x - win.x;
-            if (title_x >= 8 and title_x < 28) {
+            if (x >= titleButtonX(win.*, .close) and x < titleButtonX(win.*, .close) + title_button_width) {
                 closeWindow(index);
                 s.active_window = -1;
-            } else if (title_x >= 28 and title_x < 46) {
+            } else if (x >= titleButtonX(win.*, .maximize) and x < titleButtonX(win.*, .maximize) + title_button_width) {
+                toggleMaximize(index);
+            } else if (x >= titleButtonX(win.*, .minimize) and x < titleButtonX(win.*, .minimize) + title_button_width) {
                 win.minimized = true;
                 s.active_window = -1;
-            } else if (title_x >= 46 and title_x < 64) {
-                toggleMaximize(index);
             } else if (!win.maximized) {
                 s.dragging = true;
                 s.drag_x = x - win.x;
@@ -2354,29 +2462,106 @@ fn launchAppByName(name: []const u8) void {
     notifications.show("That app name is not installed");
 }
 
+const TitleButton = enum { minimize, maximize, close };
+const title_button_width: u64 = 44;
+const title_bar_height: u64 = 29;
+
+fn titleButtonX(win: s.Window, button: TitleButton) u64 {
+    const right = win.x + win.w -| 1;
+    return switch (button) {
+        .minimize => right -| title_button_width * 3,
+        .maximize => right -| title_button_width * 2,
+        .close => right -| title_button_width,
+    };
+}
+
+fn drawTitleBarIcon(win: s.Window, ink: u32) void {
+    if (win.app == .aether_runtime and win.task_id != 0) {
+        const title_color = if (aetherlang.taskInfoByPid(win.task_id)) |info|
+            canvas.color(@truncate(info.package.icon_color >> 16), @truncate(info.package.icon_color >> 8), @truncate(info.package.icon_color))
+        else
+            ink;
+        canvas.fillRoundedRect(win.x + 12, win.y + 8, 16, 16, 8, title_color);
+        return;
+    }
+    drawAppIcon(win.x + 12, win.y + 8, 16, win.app, ink);
+}
+
+fn drawTitleGlyph(button: TitleButton, x: u64, y: u64, ink: u32, bg: u32, maximized: bool) void {
+    switch (button) {
+        .minimize => canvas.fillRect(x, y + 4, 10, 1, ink),
+        .maximize => {
+            if (!maximized) {
+                canvas.fillRect(x, y, 10, 1, ink);
+                canvas.fillRect(x, y + 9, 10, 1, ink);
+                canvas.fillRect(x, y, 1, 10, ink);
+                canvas.fillRect(x + 9, y, 1, 10, ink);
+            } else {
+                canvas.fillRect(x + 3, y, 7, 1, ink);
+                canvas.fillRect(x + 3, y + 6, 7, 1, ink);
+                canvas.fillRect(x + 3, y, 1, 7, ink);
+                canvas.fillRect(x + 9, y, 1, 7, ink);
+                canvas.fillRect(x, y + 3, 7, 7, bg);
+                canvas.fillRect(x, y + 3, 7, 1, ink);
+                canvas.fillRect(x, y + 9, 7, 1, ink);
+                canvas.fillRect(x, y + 3, 1, 7, ink);
+                canvas.fillRect(x + 6, y + 3, 1, 7, ink);
+            }
+        },
+        .close => {
+            for (0..10) |i| {
+                canvas.fillRect(x + i, y + i, 1, 1, ink);
+                canvas.fillRect(x + i, y + 9 - i, 1, 1, ink);
+            }
+        },
+    }
+}
+
+fn drawTitleButtons(win: s.Window, title_bg: u32, ink: u32) void {
+    const y = win.y +| 1;
+    const buttons = [_]TitleButton{ .minimize, .maximize, .close };
+    for (buttons) |button| {
+        const bx = titleButtonX(win, button);
+        const hovered = s.mouse_x >= bx and s.mouse_x < bx + title_button_width and
+            s.mouse_y >= y and s.mouse_y < y + title_bar_height;
+        var bg = title_bg;
+        var glyph_ink = ink;
+        if (hovered) {
+            if (button == .close) {
+                bg = canvas.color(232, 17, 35);
+                glyph_ink = canvas.color(255, 255, 255);
+            } else {
+                bg = if (s.dark_theme) canvas.color(62, 62, 64) else canvas.color(207, 207, 207);
+            }
+            canvas.fillRect(bx, y, title_button_width, title_bar_height, bg);
+        }
+        const glyph_x = bx + (title_button_width -| 10) / 2;
+        const glyph_y = y + (title_bar_height -| 10) / 2;
+        drawTitleGlyph(button, glyph_x, glyph_y, glyph_ink, bg, win.maximized);
+    }
+}
+
 pub fn drawWindow(index: usize) void {
     const win = s.windows[index];
     if (!win.open or win.minimized) return;
     const bounds = canvas.clipBounds();
     if (win.x >= bounds.right or win.y >= bounds.bottom or win.x +| win.w <= bounds.left or win.y +| win.h <= bounds.top) return;
-    const is_files = win.app == .files;
-    const panel = if (is_files and s.dark_theme) canvas.color(27, 30, 39) else if (s.dark_theme) canvas.color(27, 27, 29) else canvas.color(250, 250, 250);
-    const title = if (is_files and s.dark_theme) canvas.color(34, 38, 49) else if (s.dark_theme) (if (s.active_window == @as(i8, @intCast(index))) canvas.color(48, 48, 50) else canvas.color(34, 34, 36)) else (if (s.active_window == @as(i8, @intCast(index))) canvas.color(232, 232, 232) else canvas.color(242, 242, 242));
-    const border = if (is_files and s.dark_theme) canvas.color(75, 82, 98) else if (s.dark_theme) canvas.color(78, 78, 80) else canvas.color(205, 205, 205);
+    const panel = if (s.dark_theme) canvas.color(32, 32, 32) else canvas.color(255, 255, 255);
+    const title = if (s.dark_theme) (if (s.active_window == @as(i8, @intCast(index))) canvas.color(43, 43, 43) else canvas.color(32, 32, 32)) else (if (s.active_window == @as(i8, @intCast(index))) canvas.color(243, 243, 243) else canvas.color(249, 249, 249));
+    const border = if (s.dark_theme) canvas.color(69, 69, 69) else canvas.color(205, 205, 205);
     const text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(32, 32, 32);
     const muted = if (s.dark_theme) canvas.color(158, 158, 158) else canvas.color(95, 95, 95);
-    const accent = if (s.dark_theme) canvas.color(205, 205, 205) else canvas.color(55, 55, 55);
-    canvas.fillRoundedRect(win.x, win.y, win.w, win.h, if (is_files) 10 else 6, border);
-    canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, if (is_files) 9 else 5, panel);
-    canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, if (is_files) 8 else 5, title);
+    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
+    canvas.fillRoundedRect(win.x, win.y, win.w, win.h, 8, border);
+    canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, 7, panel);
+    canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, 7, title);
     // Shared content frame for built-in and AetherLang windows.
     canvas.fillRoundedRect(win.x + 7, win.y + 33, win.w -| 14, win.h -| 40, 6, border);
     canvas.fillRoundedRect(win.x + 8, win.y + 34, win.w -| 16, win.h -| 42, 5, panel);
-    canvas.fillRoundedRect(win.x + 12, win.y + 9, 12, 12, 6, canvas.color(255, 95, 86));
-    canvas.fillRoundedRect(win.x + 30, win.y + 9, 12, 12, 6, canvas.color(255, 189, 46));
-    canvas.fillRoundedRect(win.x + 48, win.y + 9, 12, 12, 6, canvas.color(39, 201, 63));
+    drawTitleBarIcon(win, text);
+    drawTitleButtons(win, title, text);
     if (win.app == .editor) {
-        const title_x = win.x + 72;
+        const title_x = win.x + 36;
         const title_y = win.y + 11;
         font.drawText(title_x, title_y, "Text Editor (", 1, text);
         const title_capacity: usize = @intCast((win.w -| 164) / 6);
@@ -2392,31 +2577,29 @@ pub fn drawWindow(index: usize) void {
         if (s.editor_dirty) font.drawText(suffix_x + 6, title_y, "*", 1, canvas.color(255, 190, 64));
     } else if (win.app == .files) {
         const label = "Files";
-        font.drawText(win.x + win.w / 2 -| 12, win.y + 11, label, 1, text);
+        font.drawText(win.x + 36, win.y + 11, label, 1, text);
     } else if (win.app == .browser) {
-        font.drawText(win.x + 72, win.y + 11, "Browser", 1, text);
+        font.drawText(win.x + 36, win.y + 11, "Browser", 1, text);
         const document_title = browser.documentTitle();
         if (document_title.len != 0) {
             const capacity: usize = @intCast((win.w -| 180) / 6);
-            font.drawText(win.x + 126, win.y + 11, document_title[0..@min(document_title.len, capacity)], 1, muted);
+            font.drawText(win.x + 84, win.y + 11, document_title[0..@min(document_title.len, capacity)], 1, muted);
         }
     } else if (win.app == .image_viewer) {
-        font.drawText(win.x + 72, win.y + 11, "Image Viewer (", 1, text);
+        font.drawText(win.x + 36, win.y + 11, "Image Viewer (", 1, text);
         const name = media.currentName();
         const max_name: usize = @intCast((win.w -| 180) / 6);
         const name_len = @min(name.len, max_name);
-        font.drawText(win.x + 162, win.y + 11, name[0..name_len], 1, text);
-        font.drawText(win.x + 162 + @as(u64, @intCast(name_len)) * 6, win.y + 11, ")", 1, text);
+        font.drawText(win.x + 126, win.y + 11, name[0..name_len], 1, text);
+        font.drawText(win.x + 126 + @as(u64, @intCast(name_len)) * 6, win.y + 11, ")", 1, text);
     } else if (win.app == .aether_runtime and win.task_id != 0) {
         const title_name = taskName(win.task_id) orelse "Aether App";
         const title_label = if (std.mem.endsWith(u8, title_name, ".ath")) title_name[0 .. title_name.len - 4] else title_name;
-        const title_x = win.x + 72;
-        const title_color = if (aetherlang.taskInfoByPid(win.task_id)) |info| canvas.color(@truncate(info.package.icon_color >> 16), @truncate(info.package.icon_color >> 8), @truncate(info.package.icon_color)) else accent;
-        canvas.fillRoundedRect(title_x, win.y + 11, 10, 10, 5, title_color);
+        const title_x = win.x + 36;
         const visible = @min(title_label.len, @as(usize, @intCast((win.w -| 104) / 6)));
-        font.drawText(title_x + 16, win.y + 11, title_label[0..visible], 1, text);
+        font.drawText(title_x, win.y + 11, title_label[0..visible], 1, text);
     } else {
-        font.drawText(win.x + 72, win.y + 11, appTitle(win.app), 1, text);
+        font.drawText(win.x + 36, win.y + 11, appTitle(win.app), 1, text);
     }
 
     const cx = win.x + 18;
@@ -3000,7 +3183,7 @@ pub fn unlockScreen() void {
 
 fn drawDesktopShortcuts() void {
     const ink = if (s.dark_theme) canvas.color(242, 242, 242) else canvas.color(34, 34, 34);
-    const accent = if (s.dark_theme) canvas.color(220, 220, 220) else canvas.color(55, 55, 55);
+    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
     for (desktop_files[0..desktop_file_count], 0..) |entry, index| {
         const position = desktopFilePosition(index) orelse continue;
         const item_id = shortcut_capacity + index;
@@ -3032,64 +3215,36 @@ fn drawDesktopMenu() void {
         drawPropertiesDialog();
         return;
     }
-    const panel = if (s.dark_theme) canvas.color(28, 28, 30) else canvas.color(252, 252, 252);
-    const edge = if (s.dark_theme) canvas.color(77, 77, 79) else canvas.color(202, 202, 202);
+    const panel = if (s.dark_theme) canvas.color(43, 43, 43) else canvas.color(251, 251, 251);
+    const edge = if (s.dark_theme) canvas.color(69, 69, 69) else canvas.color(204, 204, 204);
     const ink = if (s.dark_theme) canvas.color(231, 231, 231) else canvas.color(36, 36, 36);
-    const row_h: u64 = if (desktop_menu == .app_picker) 24 else 30;
-    const rows: usize = switch (desktop_menu) {
-        .background => 4,
-        .shortcut => 3,
-        .explorer_entry => explorerEntryMenuRows(),
-        .explorer_background => if (file_clipboard != null) 1 else 0,
-        .desktop_file => 6,
-        .app_picker => menu_apps.len,
-        .none => 0,
-    };
-    const height = @as(u64, @intCast(rows)) * row_h;
-    canvas.fillRoundedRect(menu_x, desktop_menu_y, 164, height, 8, edge);
-    canvas.fillRoundedRect(menu_x + 1, desktop_menu_y + 1, 162, height -| 2, 7, panel);
-    switch (desktop_menu) {
-        .explorer_entry => {
-            const wallpaper = isWallpaperFile(explorer_target);
-            const is_app = isAthFile(explorer_target);
-            const base_labels = [_][]const u8{ "Open", "Rename", "Cut", "Copy", "Delete", "Properties" };
-            var index: usize = 0;
-            for (base_labels) |label| {
-                font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(index)) * row_h + 9, label, 1, ink);
-                index += 1;
-            }
-            if (wallpaper) {
-                font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(index)) * row_h + 9, "Set as wallpaper", 1, ink);
-                index += 1;
-            }
-            if (is_app) font.drawText(menu_x + 10, desktop_menu_y + @as(u64, @intCast(index)) * row_h + 9, "Install App", 1, ink);
-        },
-        .background => {
-            font.drawText(menu_x + 10, desktop_menu_y + 9, "New shortcut", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 39, "New folder", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 69, "New file", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 99, "Paste", 1, if (file_clipboard != null) ink else canvas.color(128, 128, 128));
-        },
-        .explorer_background => font.drawText(menu_x + 10, desktop_menu_y + 9, "Paste", 1, ink),
-        .shortcut => {
-            font.drawText(menu_x + 10, desktop_menu_y + 9, "Open", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 39, "Rename", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 69, "Remove", 1, ink);
-        },
-        .desktop_file => {
-            font.drawText(menu_x + 10, desktop_menu_y + 9, "Open", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 39, "Rename", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 69, "Cut", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 99, "Copy", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 129, "Delete", 1, ink);
-            font.drawText(menu_x + 10, desktop_menu_y + 159, "Properties", 1, ink);
-        },
-        .app_picker => for (menu_apps, 0..) |app, i| {
-            const item_y = desktop_menu_y + @as(u64, @intCast(i)) * row_h;
+    const hover = if (s.dark_theme) canvas.color(62, 62, 62) else canvas.color(232, 232, 232);
+    const separator_color = if (s.dark_theme) canvas.color(69, 69, 69) else canvas.color(224, 224, 224);
+    const menu_w: u64 = 164;
+    const menu_height = desktopMenuHeight();
+    canvas.fillRoundedRect(menu_x, desktop_menu_y, menu_w, menu_height, 8, edge);
+    canvas.fillRoundedRect(menu_x + 1, desktop_menu_y + 1, menu_w -| 2, menu_height -| 2, 7, panel);
+    if (desktop_menu == .app_picker) {
+        for (menu_apps, 0..) |app, i| {
+            const item_y = desktop_menu_y + @as(u64, @intCast(i)) * 24;
+            const hovered = s.mouse_x >= menu_x and s.mouse_x < menu_x + menu_w and s.mouse_y >= item_y and s.mouse_y < item_y + 24;
+            if (hovered) canvas.fillRoundedRect(menu_x + 4, item_y + 1, menu_w -| 8, 22, 4, hover);
             drawAppIcon(menu_x + 8, item_y + 2, 20, app, ink);
             font.drawText(menu_x + 36, item_y + 8, appTitle(app), 1, ink);
-        },
-        .none => {},
+        }
+    } else {
+        var cursor_y = desktop_menu_y;
+        for (desktopMenuItems()) |item| {
+            const item_h = menuItemHeight(item);
+            if (item == .separator) {
+                canvas.fillRect(menu_x + 12, cursor_y + item_h / 2, menu_w -| 24, 1, separator_color);
+            } else {
+                const hovered = s.mouse_x >= menu_x and s.mouse_x < menu_x + menu_w and s.mouse_y >= cursor_y and s.mouse_y < cursor_y + item_h;
+                if (hovered) canvas.fillRoundedRect(menu_x + 4, cursor_y + 2, menu_w -| 8, item_h -| 4, 4, hover);
+                font.drawText(menu_x + 14, cursor_y + 10, menuItemLabel(item), 1, ink);
+            }
+            cursor_y += item_h;
+        }
     }
     drawRenameDialog();
     drawPropertiesDialog();
@@ -3215,45 +3370,162 @@ fn dockMetric(value: u64) u64 {
 }
 
 fn dockLayout() DockLayout {
-    const height = dockMetric(58);
+    const height = dockMetric(48);
     return .{ .x = 0, .y = s.fb.height -| height, .w = s.fb.width };
 }
 
-fn taskbarCenterX() u64 {
-    return dockMetric(18);
+fn taskbarButtonSize() u64 {
+    return dockMetric(40);
+}
+
+fn taskbarButtonStep() u64 {
+    return dockMetric(44);
+}
+
+fn taskbarButtonY() u64 {
+    const dock = dockLayout();
+    return dock.y + (s.fb.height -| dock.y -| taskbarButtonSize()) / 2;
+}
+
+fn taskbarCenterGroupWidth() u64 {
+    return (@as(u64, taskbar_apps.len) + 3) * taskbarButtonStep() + dockMetric(12);
+}
+
+fn taskbarCenterGroupStart() u64 {
+    return (s.fb.width -| taskbarCenterGroupWidth()) / 2;
+}
+
+fn taskbarStartX() u64 {
+    return taskbarCenterGroupStart();
 }
 
 fn taskbarSearchX() u64 {
-    return taskbarCenterX() + dockMetric(44);
+    return taskbarStartX() + taskbarButtonStep();
 }
 
-fn taskbarViewX() u64 {
-    return taskbarCenterX() + dockMetric(272);
+fn taskbarTaskViewX() u64 {
+    return taskbarSearchX() + taskbarButtonStep();
 }
 
 fn taskbarAppsX() u64 {
-    return s.fb.width / 2 -| (taskbarAppsWidth() / 2);
+    return taskbarTaskViewX() + taskbarButtonStep() + dockMetric(12);
 }
 
-fn taskbarAppsWidth() u64 {
-    return if (taskbar_apps.len == 0) 0 else @as(u64, taskbar_apps.len - 1) * dockMetric(44) + dockMetric(36) + dockMetric(20);
+fn taskbarShowDesktopX() u64 {
+    return s.fb.width -| dockMetric(4);
 }
 
-fn taskbarTrayX() u64 {
-    return s.fb.width -| dockMetric(174);
+fn taskbarClockWidth() u64 {
+    return dockMetric(88);
+}
+
+fn taskbarClockX() u64 {
+    return taskbarShowDesktopX() -| dockMetric(8) -| taskbarClockWidth();
+}
+
+fn taskbarTrayIconSize() u64 {
+    return dockMetric(16);
+}
+
+fn taskbarTrayIconStep() u64 {
+    return dockMetric(24);
+}
+
+// Index 0 = wifi (leftmost), 1 = volume, 2 = battery (rightmost, next to the clock).
+fn taskbarTrayIconX(index: usize) u64 {
+    const right = taskbarClockX() -| dockMetric(8);
+    return right -| taskbarTrayIconSize() -| @as(u64, @intCast(2 - index)) * taskbarTrayIconStep();
+}
+
+fn taskbarButtonHovered(x: u64) bool {
+    const button_y = taskbarButtonY();
+    return s.mouse_y >= button_y and s.mouse_y < button_y + taskbarButtonSize() and
+        s.mouse_x >= x and s.mouse_x < x + taskbarButtonSize();
+}
+
+fn drawWindowsLogo(x: u64, y: u64, size: u64, ink: u32) void {
+    const gap = @max(1, size / 10);
+    const square = (size -| gap) / 2;
+    canvas.fillRoundedRect(x, y, square, square, 1, ink);
+    canvas.fillRoundedRect(x + square + gap, y, square, square, 1, ink);
+    canvas.fillRoundedRect(x, y + square + gap, square, square, 1, ink);
+    canvas.fillRoundedRect(x + square + gap, y + square + gap, square, square, 1, ink);
+}
+
+fn drawSearchGlyph(x: u64, y: u64, size: u64, ink: u32, bg: u32) void {
+    const ring = size * 3 / 4;
+    const thickness = @max(1, size / 10);
+    canvas.fillRoundedRect(x, y, ring, ring, ring / 2, ink);
+    const inner = ring -| thickness * 2;
+    canvas.fillRoundedRect(x + thickness, y + thickness, inner, inner, inner / 2, bg);
+    const handle_len = size -| ring +| 1;
+    for (0..handle_len) |i| {
+        canvas.fillRect(x + ring -| 1 + i, y + ring -| 1 + i, 2, 2, ink);
+    }
+}
+
+fn drawTaskViewGlyph(x: u64, y: u64, size: u64, ink: u32, bg: u32) void {
+    const inset = size / 5;
+    canvas.fillRect(x + inset, y, size -| inset, 1, ink);
+    canvas.fillRect(x + size -| 1, y, 1, size -| inset, ink);
+    canvas.fillRect(x, y + inset, size -| inset, size -| inset, bg);
+    canvas.fillRect(x, y + inset, size -| inset, 1, ink);
+    canvas.fillRect(x, y + size -| 1, size -| inset, 1, ink);
+    canvas.fillRect(x, y + inset, 1, size -| inset, ink);
+    canvas.fillRect(x + size -| inset -| 1, y + inset, 1, size -| inset, ink);
+}
+
+fn drawPowerGlyph(x: u64, y: u64, size: u64, ink: u32) void {
+    const cx: i64 = @intCast(x + size / 2);
+    const cy: i64 = @intCast(y + size / 2);
+    const r: i64 = @intCast(size / 2 -| 2);
+    var dy = -r;
+    while (dy <= r) : (dy += 1) {
+        var dx = -r;
+        while (dx <= r) : (dx += 1) {
+            const dist2 = dx * dx + dy * dy;
+            if (dist2 < (r - 2) * (r - 2) or dist2 > r * r) continue;
+            if (dy < 0 and @abs(dx) * 3 < r) continue;
+            canvas.putPixel(@intCast(cx + dx), @intCast(cy + dy), ink);
+        }
+    }
+    canvas.fillRect(x + size / 2 -| 1, y + 1, 2, size / 2, ink);
+}
+
+fn toggleShowDesktop() void {
+    var any_visible = false;
+    for (s.windows) |win| {
+        if (win.open and !win.minimized) {
+            any_visible = true;
+            break;
+        }
+    }
+    for (&s.windows) |*win| {
+        if (win.open) win.minimized = any_visible;
+    }
+    s.active_window = -1;
 }
 
 pub fn dockHoverState(x: u64, y: u64) u8 {
     if (s.screen_locked) return 0;
     const dock = dockLayout();
     if (x >= dock.w or y < dock.y or y >= s.fb.height) return 0;
-    if (x >= taskbarTrayX()) return 10;
-    const center_x = taskbarCenterX();
-    if (x >= center_x and x < center_x + dockMetric(36)) return 1;
-    const app_start = taskbarAppsX();
-    for (0..taskbar_apps.len) |i| {
-        const app_x = app_start + @as(u64, @intCast(i)) * dockMetric(44);
-        if (x >= app_x and x < app_x + dockMetric(36)) return @intCast(4 + i);
+    if (x >= taskbarShowDesktopX()) return 11;
+    if (x >= taskbarClockX()) return 10;
+    for (0..3) |i| {
+        const ix = taskbarTrayIconX(i);
+        if (x >= ix -| dockMetric(4) and x < ix + taskbarTrayIconSize() + dockMetric(4)) return @intCast(20 + i);
+    }
+    const button_y = taskbarButtonY();
+    if (y >= button_y and y < button_y + taskbarButtonSize()) {
+        if (x >= taskbarStartX() and x < taskbarStartX() + taskbarButtonSize()) return 1;
+        if (x >= taskbarSearchX() and x < taskbarSearchX() + taskbarButtonSize()) return 2;
+        if (x >= taskbarTaskViewX() and x < taskbarTaskViewX() + taskbarButtonSize()) return 3;
+        const app_start = taskbarAppsX();
+        for (0..taskbar_apps.len) |i| {
+            const app_x = app_start + @as(u64, @intCast(i)) * taskbarButtonStep();
+            if (x >= app_x and x < app_x + taskbarButtonSize()) return @intCast(4 + i);
+        }
     }
     return 0;
 }
@@ -3266,103 +3538,107 @@ pub fn drawDockRegion() void {
 }
 
 pub fn drawDock() void {
-    const panel = if (s.dark_theme) canvas.color(25, 27, 31) else canvas.color(248, 248, 250);
-    const panel_edge = if (s.dark_theme) canvas.color(104, 108, 114) else canvas.color(199, 200, 205);
-    const accent = canvas.color(76, 164, 255);
+    const panel = if (s.dark_theme) canvas.color(32, 32, 32) else canvas.color(243, 243, 243);
+    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
     const white = if (s.dark_theme) canvas.color(245, 246, 248) else canvas.color(30, 32, 38);
     const muted = if (s.dark_theme) canvas.color(195, 198, 204) else canvas.color(95, 98, 105);
     const dock = dockLayout();
     const dock_y = dock.y;
     const bar_height = s.fb.height -| dock_y;
-    // Three independent floating elements. The desktop remains visible between them.
-    canvas.fillRoundedRect(dockMetric(6), dock_y + dockMetric(5), dockMetric(62), bar_height -| dockMetric(10), dockMetric(16), panel_edge);
-    canvas.fillRoundedRect(dockMetric(7), dock_y + dockMetric(6), dockMetric(60), bar_height -| dockMetric(12), dockMetric(15), panel);
+    // Windows 11 taskbar: a full-width opaque bar with a hairline top edge.
+    canvas.fillRect(0, dock_y, s.fb.width, bar_height, panel);
+    const edge = if (s.dark_theme) canvas.color(60, 60, 60) else canvas.color(226, 226, 226);
+    canvas.fillRect(0, dock_y, s.fb.width, 1, edge);
 
-    const center_x = taskbarCenterX();
-    const icon_y_center = dock_y + (bar_height -| dockMetric(36)) / 2;
-    const start_hovered = s.mouse_x >= center_x and s.mouse_x < center_x + dockMetric(36) and s.mouse_y >= dock_y and s.mouse_y < s.fb.height;
-    if (start_hovered or s.start_menu_open) canvas.fillRoundedRect(center_x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), if (s.dark_theme) canvas.color(68, 73, 82) else canvas.color(222, 224, 230));
-    brand.drawLogo(center_x + dockMetric(6), icon_y_center + dockMetric(6), dockMetric(24));
+    const button_size = taskbarButtonSize();
+    const button_y = taskbarButtonY();
+    const icon_size = dockMetric(24);
+    const icon_offset = (button_size -| icon_size) / 2;
+    const hover_color = if (s.dark_theme) canvas.color(66, 66, 66) else canvas.color(223, 223, 223);
+    const active_color = if (s.dark_theme) canvas.color(52, 52, 52) else canvas.color(232, 232, 232);
 
+    // Start button with the Windows logo.
+    const start_x = taskbarStartX();
+    if (taskbarButtonHovered(start_x) or s.start_menu_open) canvas.fillRoundedRect(start_x, button_y, button_size, button_size, dockMetric(4), hover_color);
+    drawWindowsLogo(start_x + icon_offset, button_y + icon_offset, icon_size, white);
+
+    // Search button.
+    const search_x = taskbarSearchX();
+    if (taskbarButtonHovered(search_x)) canvas.fillRoundedRect(search_x, button_y, button_size, button_size, dockMetric(4), hover_color);
+    drawSearchGlyph(search_x + icon_offset, button_y + icon_offset, icon_size, white, panel);
+
+    // Task view button.
+    const task_view_x = taskbarTaskViewX();
+    if (taskbarButtonHovered(task_view_x) or s.task_switcher_open) canvas.fillRoundedRect(task_view_x, button_y, button_size, button_size, dockMetric(4), hover_color);
+    drawTaskViewGlyph(task_view_x + icon_offset, button_y + icon_offset, icon_size, white, panel);
+
+    // Pinned apps.
     const app_start = taskbarAppsX();
-    canvas.fillRoundedRect(app_start -| dockMetric(10), dock_y + dockMetric(4), taskbarAppsWidth(), bar_height -| dockMetric(8), dockMetric(20), panel_edge);
-    canvas.fillRoundedRect(app_start -| dockMetric(9), dock_y + dockMetric(5), taskbarAppsWidth() -| dockMetric(2), bar_height -| dockMetric(10), dockMetric(19), panel);
     for (taskbar_apps, 0..) |app, i| {
-        const x = app_start + @as(u64, @intCast(i)) * dockMetric(44);
+        const x = app_start + @as(u64, @intCast(i)) * taskbarButtonStep();
         const slot = appSlot(app);
         const running = s.windows[slot].open and !s.windows[slot].minimized;
         const active = s.active_window == @as(i8, @intCast(slot));
-        const hovered = s.mouse_x >= x and s.mouse_x < x + dockMetric(36) and s.mouse_y >= dock_y and s.mouse_y < s.fb.height;
-        if (hovered or active) canvas.fillRoundedRect(x, icon_y_center, dockMetric(36), dockMetric(36), dockMetric(7), if (s.dark_theme) canvas.color(68, 73, 82) else canvas.color(222, 224, 230));
-        drawAppIcon(x + dockMetric(4), icon_y_center + dockMetric(4), dockMetric(28), app, white);
-        if (running) {
-            const indicator_w: u64 = if (active) dockMetric(14) else dockMetric(5);
-            canvas.fillRoundedRect(x + (dockMetric(36) -| indicator_w) / 2, dock_y + bar_height -| dockMetric(7), indicator_w, dockMetric(2), dockMetric(1), if (active) accent else muted);
+        if (taskbarButtonHovered(x)) {
+            canvas.fillRoundedRect(x, button_y, button_size, button_size, dockMetric(4), hover_color);
+        } else if (active) {
+            canvas.fillRoundedRect(x, button_y, button_size, button_size, dockMetric(4), active_color);
         }
-        if (hovered) {
+        drawAppIcon(x + icon_offset, button_y + icon_offset, icon_size, app, white);
+        if (running) {
+            const indicator_w: u64 = if (active) dockMetric(16) else dockMetric(6);
+            canvas.fillRoundedRect(x + (button_size -| indicator_w) / 2, s.fb.height -| dockMetric(3), indicator_w, dockMetric(2), dockMetric(1), if (active) white else muted);
+        }
+        if (taskbarButtonHovered(x)) {
             const label = appTitle(app);
             const tip_w = @as(u64, @intCast(label.len)) * 6 + 18;
-            const tip_x = @max(@as(u64, 4), @min(x + dockMetric(18) -| tip_w / 2, s.fb.width -| tip_w -| 4));
-            canvas.fillRoundedRect(tip_x, dock_y -| dockMetric(28), tip_w, dockMetric(22), dockMetric(6), panel_edge);
-            canvas.fillRoundedRect(tip_x + 1, dock_y -| dockMetric(27), tip_w -| 2, dockMetric(20), dockMetric(5), panel);
-            font.drawTextCentered(tip_x, dock_y -| dockMetric(23), tip_w, dockMetric(14), label, 1, white);
+            const tip_x = @max(@as(u64, 4), @min(x + button_size / 2 -| tip_w / 2, s.fb.width -| tip_w -| 4));
+            const tip_panel = if (s.dark_theme) canvas.color(44, 44, 44) else canvas.color(252, 252, 252);
+            const tip_edge = if (s.dark_theme) canvas.color(70, 70, 70) else canvas.color(210, 210, 210);
+            canvas.fillRoundedRect(tip_x, dock_y -| dockMetric(30), tip_w, dockMetric(24), dockMetric(4), tip_edge);
+            canvas.fillRoundedRect(tip_x + 1, dock_y -| dockMetric(29), tip_w -| 2, dockMetric(22), dockMetric(4), tip_panel);
+            font.drawTextCentered(tip_x, dock_y -| dockMetric(25), tip_w, dockMetric(14), label, 1, white);
         }
     }
 
-    const tray_x = taskbarTrayX();
-    const tray_y = dock_y + (bar_height -| dockMetric(28)) / 2;
-    canvas.fillRoundedRect(tray_x, dock_y + dockMetric(5), dockMetric(166), bar_height -| dockMetric(10), dockMetric(20), panel_edge);
-    canvas.fillRoundedRect(tray_x + 1, dock_y + dockMetric(6), dockMetric(164), bar_height -| dockMetric(12), dockMetric(19), panel);
-    const icon_y = tray_y + dockMetric(4);
-    system_icons.draw(if (wifi.adapters().len != 0) .wifi else .wifi_off, tray_x + dockMetric(7), icon_y, dockMetric(20), white);
-    system_icons.draw(if (audio.volume() == 0) .volume_muted else .volume, tray_x + dockMetric(30), icon_y, dockMetric(20), white);
-    system_icons.draw(.notification, tray_x + dockMetric(53), icon_y, dockMetric(20), white);
-    const clock_x = tray_x + dockMetric(76);
-    const clock_w = dockMetric(84);
+    // System tray icons: wifi, volume, battery. Click opens quick settings.
+    const tray_icon_y = dock_y + (bar_height -| taskbarTrayIconSize()) / 2;
+    const tray_icons = [_]system_icons.Icon{
+        if (wifi.adapters().len != 0) .wifi else .wifi_off,
+        if (audio.volume() == 0) .volume_muted else .volume,
+        .battery,
+    };
+    for (tray_icons, 0..) |icon, i| {
+        const ix = taskbarTrayIconX(i);
+        const hovered = s.mouse_y >= dock_y and s.mouse_y < s.fb.height and
+            s.mouse_x >= ix -| dockMetric(4) and s.mouse_x < ix + taskbarTrayIconSize() + dockMetric(4);
+        if (hovered) canvas.fillRoundedRect(ix -| dockMetric(4), button_y, taskbarTrayIconSize() + dockMetric(8), button_size, dockMetric(4), hover_color);
+        system_icons.draw(icon, ix, tray_icon_y, taskbarTrayIconSize(), white);
+    }
+
+    // Clock: time above date. Click opens the notification center.
+    const clock_x = taskbarClockX();
+    const clock_w = taskbarClockWidth();
+    const clock_hovered = s.mouse_y >= dock_y and s.mouse_y < s.fb.height and
+        s.mouse_x >= clock_x -| dockMetric(4) and s.mouse_x < taskbarShowDesktopX();
+    if (clock_hovered or notification_center_open) canvas.fillRoundedRect(clock_x -| dockMetric(4), button_y, clock_w + dockMetric(8), button_size, dockMetric(4), hover_color);
     const time = s.clock_time[0..@min(s.clock_time_len, s.clock_time.len)];
-    font.drawTextCentered(clock_x, tray_y + dockMetric(3), clock_w, dockMetric(10), time, 1, white);
-    font.drawTextCentered(clock_x, tray_y + dockMetric(15), clock_w, dockMetric(10), s.clock_date[0..], 1, white);
+    font.drawTextCentered(clock_x, dock_y + dockMetric(8), clock_w, dockMetric(12), time, 1, white);
+    font.drawTextCentered(clock_x, dock_y + dockMetric(24), clock_w, dockMetric(12), s.clock_date[0..], 1, white);
 
     if (notifications.unreadCount() != 0) {
-        canvas.fillRoundedRect(tray_x + dockMetric(68), dock_y + dockMetric(8), dockMetric(6), dockMetric(6), dockMetric(3), accent);
+        canvas.fillRoundedRect(clock_x -| dockMetric(2), dock_y + dockMetric(6), dockMetric(6), dockMetric(6), dockMetric(3), accent);
+    }
+
+    // Show desktop strip at the right edge.
+    if (s.mouse_y >= dock_y and s.mouse_y < s.fb.height and s.mouse_x >= taskbarShowDesktopX()) {
+        canvas.fillRect(taskbarShowDesktopX(), dock_y + 1, s.fb.width -| taskbarShowDesktopX(), bar_height -| 1, hover_color);
     }
     if (quick_settings_open) drawQuickSettings();
     if (notification_center_open) drawNotificationCenter();
     if (clipboard_open) clipboard.draw(clipboardBounds());
 
-    if (s.start_menu_open) {
-        const bounds = startMenuBounds();
-        const start_x = bounds.x;
-        const menu_y = bounds.y;
-        const menu_outline = if (s.dark_theme) canvas.color(88, 88, 90) else canvas.color(205, 205, 205);
-        canvas.fillRoundedRect(start_x, menu_y, bounds.w, bounds.h, 14, menu_outline);
-        canvas.fillRoundedRect(start_x + 1, menu_y + 1, bounds.w -| 2, bounds.h -| 2, 13, panel);
-        font.drawText(start_x + 18, menu_y + 16, "AetherOS", 1, accent);
-        canvas.fillRoundedRect(start_x + 118, menu_y + 10, bounds.w -| 130, 26, 6, if (s.dark_theme) canvas.color(15, 20, 29) else canvas.color(255, 255, 255));
-        font.drawText(start_x + 128, menu_y + 19, if (start_search_len == 0) "Search apps" else start_search[0..start_search_len], 1, if (start_search_len == 0) muted else white);
-        var filtered_index: usize = 0;
-        for (menu_apps) |app| {
-            if (!appMatches(app)) continue;
-            const col = filtered_index % 4;
-            const row = filtered_index / 4;
-            const tile_x = start_x + 14 + @as(u64, @intCast(col)) * 174;
-            const tile_y = menu_y + 76 + @as(u64, @intCast(row)) * 60;
-            const label = appTitle(app);
-            canvas.fillRoundedRect(tile_x, tile_y, 164, 52, 8, if (s.dark_theme) canvas.color(40, 45, 57) else canvas.color(237, 240, 246));
-            drawAppIcon(tile_x + 10, tile_y + 13, 26, app, white);
-            font.drawText(tile_x + 44, tile_y + 22, label, 1, white);
-            filtered_index += 1;
-        }
-        if (filtered_index == 0) font.drawText(start_x + 18, menu_y + 92, "No matching apps", 1, muted);
-        const action_y = menu_y + 386;
-        const action_labels = [_][]const u8{ "Lock", "Sleep", "Shut down", "Restart" };
-        for (action_labels, 0..) |label, i| {
-            const action_x = start_x + 12 + @as(u64, @intCast(i)) * 180;
-            const enabled = i != 1 or acpi.sleepSupported();
-            canvas.fillRoundedRect(action_x, action_y, 168, 42, 8, if (s.dark_theme) canvas.color(40, 45, 57) else canvas.color(237, 240, 246));
-            font.drawTextCentered(action_x, action_y + 14, 168, 16, label, 1, if (enabled) white else muted);
-        }
-    }
+    if (s.start_menu_open) drawStartMenu();
 }
 
 const NotificationBounds = struct { x: u64, y: u64, w: u64, h: u64 };
@@ -3420,13 +3696,348 @@ const QuickSettingsBounds = struct { x: u64, y: u64, w: u64, h: u64 };
 
 const StartMenuBounds = struct { x: u64, y: u64, w: u64, h: u64 };
 
+const start_menu_columns = 6;
+const start_tile_height: u64 = 84;
+const start_list_row_height: u64 = 30;
+const start_power_row_height: u64 = 32;
+
+fn startMenuVisibleCount() usize {
+    var visible: usize = 0;
+    for (menu_apps) |app| {
+        if (appMatches(app)) visible += 1;
+    }
+    return visible;
+}
+
+fn startMenuHeight() u64 {
+    var h: u64 = 88;
+    if (start_all_apps) {
+        const rows = (startMenuVisibleCount() + 1) / 2;
+        h += @as(u64, @intCast(rows)) * start_list_row_height + 12;
+    } else {
+        const visible = startMenuVisibleCount();
+        const rows = (visible + start_menu_columns - 1) / start_menu_columns;
+        h += @as(u64, @intCast(rows)) * start_tile_height + 12;
+        if (visible == 0) h += 40;
+        if (start_search_len == 0 and desktop_file_count != 0) {
+            const rec_rows = @min(desktop_file_count, 3);
+            h += 28 + @as(u64, @intCast(rec_rows)) * start_list_row_height + 12;
+        }
+    }
+    h += 56 + 16;
+    return @max(h, 200);
+}
+
 fn startMenuBounds() StartMenuBounds {
     const dock = dockLayout();
-    const w = @min(@as(u64, 760), s.fb.width -| 16);
-    const h: u64 = 444;
-    const x: u64 = 8;
+    const w = @min(@as(u64, 640), s.fb.width -| 16);
+    const h = startMenuHeight();
+    const x = (s.fb.width -| w) / 2;
     const y = dock.y -| h -| 8;
     return .{ .x = x, .y = y, .w = w, .h = h };
+}
+
+fn startGridTop(bounds: StartMenuBounds) u64 {
+    return bounds.y + 88;
+}
+
+fn startTileWidth(bounds: StartMenuBounds) u64 {
+    return (bounds.w -| 32) / start_menu_columns;
+}
+
+fn startRecommendedTop(bounds: StartMenuBounds) u64 {
+    const rows = (startMenuVisibleCount() + start_menu_columns - 1) / start_menu_columns;
+    return startGridTop(bounds) + @as(u64, @intCast(rows)) * start_tile_height + 12;
+}
+
+fn startFooterY(bounds: StartMenuBounds) u64 {
+    return bounds.y + bounds.h -| 72;
+}
+
+const StartPowerRect = struct { x: u64, y: u64, w: u64, h: u64 };
+
+fn startPowerFlyoutRect(bounds: StartMenuBounds) StartPowerRect {
+    const w: u64 = 180;
+    const h = start_power_row_height * 4;
+    return .{
+        .x = bounds.x + bounds.w -| 16 -| w,
+        .y = startFooterY(bounds) -| 8 -| h,
+        .w = w,
+        .h = h,
+    };
+}
+
+fn startAllAppsOrder(order: *[menu_apps.len]usize) usize {
+    var count: usize = 0;
+    for (menu_apps, 0..) |app, i| {
+        if (!appMatches(app)) continue;
+        order[count] = i;
+        count += 1;
+    }
+    for (1..count) |i| {
+        const key = order[i];
+        var j = i;
+        while (j > 0 and std.mem.order(u8, appTitle(menu_apps[order[j - 1]]), appTitle(menu_apps[key])) == .gt) {
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = key;
+    }
+    return count;
+}
+
+fn drawStartMenu() void {
+    const bounds = startMenuBounds();
+    const panel = if (s.dark_theme) canvas.color(32, 32, 32) else canvas.color(249, 249, 249);
+    const edge = if (s.dark_theme) canvas.color(70, 70, 70) else canvas.color(214, 214, 214);
+    const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(30, 30, 30);
+    const muted = if (s.dark_theme) canvas.color(170, 170, 170) else canvas.color(100, 100, 100);
+    const field = if (s.dark_theme) canvas.color(20, 20, 20) else canvas.color(255, 255, 255);
+    canvas.fillRoundedRect(bounds.x, bounds.y, bounds.w, bounds.h, 8, edge);
+    canvas.fillRoundedRect(bounds.x + 1, bounds.y + 1, bounds.w -| 2, bounds.h -| 2, 7, panel);
+
+    const search_x = bounds.x + 16;
+    const search_y = bounds.y + 16;
+    const search_w = bounds.w -| 32;
+    canvas.fillRoundedRect(search_x, search_y, search_w, 32, 4, field);
+    canvas.fillRoundedRect(search_x, search_y, search_w, 1, 1, edge);
+    canvas.fillRoundedRect(search_x, search_y + 31, search_w, 1, 1, edge);
+    drawSearchGlyph(search_x + 10, search_y + 8, 16, muted, field);
+    const query = if (start_search_len == 0) "Search" else start_search[0..start_search_len];
+    font.drawText(search_x + 36, search_y + 11, query, 1, if (start_search_len == 0) muted else ink);
+
+    if (start_all_apps) drawStartAllApps(bounds) else drawStartPinned(bounds);
+    drawStartFooter(bounds);
+    if (start_power_open) drawStartPowerFlyout(bounds);
+}
+
+fn drawStartPinned(bounds: StartMenuBounds) void {
+    const card = if (s.dark_theme) canvas.color(45, 45, 45) else canvas.color(240, 240, 240);
+    const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(30, 30, 30);
+    const muted = if (s.dark_theme) canvas.color(170, 170, 170) else canvas.color(100, 100, 100);
+    const header_y = bounds.y + 60;
+    font.drawText(bounds.x + 16, header_y + 4, "Pinned", 1, ink);
+    const all_apps_label = "All apps >";
+    const all_apps_w: u64 = @as(u64, @intCast(all_apps_label.len)) * 6;
+    font.drawText(bounds.x + bounds.w -| 16 -| all_apps_w, header_y + 4, all_apps_label, 1, muted);
+
+    const grid_top = startGridTop(bounds);
+    const tile_w = startTileWidth(bounds);
+    var filtered_index: usize = 0;
+    for (menu_apps) |app| {
+        if (!appMatches(app)) continue;
+        const col = filtered_index % start_menu_columns;
+        const row = filtered_index / start_menu_columns;
+        const tile_x = bounds.x + 16 + @as(u64, @intCast(col)) * tile_w;
+        const tile_y = grid_top + @as(u64, @intCast(row)) * start_tile_height;
+        const hovered = s.mouse_x >= tile_x and s.mouse_x < tile_x + tile_w and s.mouse_y >= tile_y and s.mouse_y < tile_y + start_tile_height;
+        if (hovered) canvas.fillRoundedRect(tile_x + 2, tile_y, tile_w -| 4, start_tile_height -| 4, 4, card);
+        drawAppIcon(tile_x + (tile_w -| 32) / 2, tile_y + 8, 32, app, ink);
+        const label = appTitle(app);
+        const max_chars: usize = @intCast(@max(1, (tile_w -| 8) / 6));
+        font.drawTextCentered(tile_x + 4, tile_y + 48, tile_w -| 8, 12, label[0..@min(label.len, max_chars)], 1, ink);
+        filtered_index += 1;
+    }
+    if (filtered_index == 0) font.drawText(bounds.x + 16, grid_top + 4, "No matching apps", 1, muted);
+
+    if (start_search_len == 0 and desktop_file_count != 0) {
+        const rec_top = startRecommendedTop(bounds);
+        font.drawText(bounds.x + 16, rec_top, "Recommended", 1, ink);
+        const list_top = rec_top + 28;
+        const rec_count = @min(desktop_file_count, 3);
+        for (0..rec_count) |i| {
+            const row_y = list_top + @as(u64, @intCast(i)) * start_list_row_height;
+            const entry = desktop_files[i];
+            const hovered = s.mouse_x >= bounds.x + 12 and s.mouse_x < bounds.x + bounds.w -| 12 and s.mouse_y >= row_y -| 2 and s.mouse_y < row_y + start_list_row_height -| 2;
+            if (hovered) canvas.fillRoundedRect(bounds.x + 12, row_y -| 2, bounds.w -| 24, start_list_row_height -| 2, 4, card);
+            drawEntryIcon(entry, bounds.x + 20, row_y + 4, 20);
+            font.drawText(bounds.x + 48, row_y + 8, entry.name[0..entry.name_len], 1, ink);
+        }
+    }
+}
+
+fn drawStartAllApps(bounds: StartMenuBounds) void {
+    const card = if (s.dark_theme) canvas.color(45, 45, 45) else canvas.color(240, 240, 240);
+    const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(30, 30, 30);
+    const muted = if (s.dark_theme) canvas.color(170, 170, 170) else canvas.color(100, 100, 100);
+    const header_y = bounds.y + 60;
+    font.drawText(bounds.x + 16, header_y + 4, "<  All apps", 1, ink);
+    var order: [menu_apps.len]usize = undefined;
+    const count = startAllAppsOrder(&order);
+    if (count == 0) {
+        font.drawText(bounds.x + 16, startGridTop(bounds) + 4, "No matching apps", 1, muted);
+        return;
+    }
+    const rows = (count + 1) / 2;
+    const col_w = (bounds.w -| 32) / 2;
+    const list_top = startGridTop(bounds);
+    for (0..count) |i| {
+        const col = i / rows;
+        const row = i % rows;
+        const item_x = bounds.x + 16 + @as(u64, @intCast(col)) * col_w;
+        const item_y = list_top + @as(u64, @intCast(row)) * start_list_row_height;
+        const hovered = s.mouse_x >= item_x and s.mouse_x < item_x + col_w and s.mouse_y >= item_y and s.mouse_y < item_y + start_list_row_height;
+        if (hovered) canvas.fillRoundedRect(item_x, item_y, col_w -| 4, start_list_row_height -| 2, 4, card);
+        const app = menu_apps[order[i]];
+        drawAppIcon(item_x + 6, item_y + 5, 20, app, ink);
+        font.drawText(item_x + 34, item_y + 9, appTitle(app), 1, ink);
+    }
+}
+
+fn drawStartFooter(bounds: StartMenuBounds) void {
+    const card = if (s.dark_theme) canvas.color(45, 45, 45) else canvas.color(240, 240, 240);
+    const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(30, 30, 30);
+    const footer_y = startFooterY(bounds);
+    const avatar_x = bounds.x + 16;
+    const avatar_y = footer_y + 12;
+    const account_name_len = nameLen(&s.account_name);
+    const account_block_w = 48 + @as(u64, @intCast(account_name_len)) * 6 + 8;
+    const avatar_hovered = s.mouse_x >= avatar_x -| 4 and s.mouse_x < avatar_x + account_block_w and s.mouse_y >= footer_y + 8 and s.mouse_y < footer_y + 48;
+    if (avatar_hovered) canvas.fillRoundedRect(avatar_x -| 4, footer_y + 8, account_block_w, 40, 4, card);
+    canvas.fillRoundedRect(avatar_x, avatar_y, 32, 32, 16, card);
+    font.drawTextCentered(avatar_x, avatar_y + 8, 32, 16, "A", 1, ink);
+    font.drawText(avatar_x + 40, avatar_y + 11, s.account_name[0..account_name_len], 1, ink);
+
+    const power_x = bounds.x + bounds.w -| 16 -| 40;
+    const power_hovered = s.mouse_x >= power_x and s.mouse_x < power_x + 40 and s.mouse_y >= footer_y + 8 and s.mouse_y < footer_y + 48;
+    if (power_hovered or start_power_open) canvas.fillRoundedRect(power_x, footer_y + 8, 40, 40, 4, card);
+    drawPowerGlyph(power_x + 10, footer_y + 18, 20, ink);
+}
+
+fn drawStartPowerFlyout(bounds: StartMenuBounds) void {
+    const r = startPowerFlyoutRect(bounds);
+    const panel = if (s.dark_theme) canvas.color(32, 32, 32) else canvas.color(249, 249, 249);
+    const edge = if (s.dark_theme) canvas.color(70, 70, 70) else canvas.color(214, 214, 214);
+    const card = if (s.dark_theme) canvas.color(45, 45, 45) else canvas.color(240, 240, 240);
+    const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(30, 30, 30);
+    const muted = if (s.dark_theme) canvas.color(170, 170, 170) else canvas.color(100, 100, 100);
+    canvas.fillRoundedRect(r.x, r.y, r.w, r.h, 8, edge);
+    canvas.fillRoundedRect(r.x + 1, r.y + 1, r.w -| 2, r.h -| 2, 7, panel);
+    const labels = [_][]const u8{ "Lock", "Sleep", "Shut down", "Restart" };
+    for (labels, 0..) |label, i| {
+        const row_y = r.y + @as(u64, @intCast(i)) * start_power_row_height;
+        const hovered = s.mouse_x >= r.x and s.mouse_x < r.x + r.w and s.mouse_y >= row_y and s.mouse_y < row_y + start_power_row_height;
+        if (hovered) canvas.fillRoundedRect(r.x + 4, row_y + 2, r.w -| 8, start_power_row_height -| 4, 4, card);
+        const enabled = i != 1 or acpi.sleepSupported();
+        font.drawText(r.x + 16, row_y + 11, label, 1, if (enabled) ink else muted);
+    }
+}
+
+fn startPowerAction(row: usize) void {
+    s.start_menu_open = false;
+    start_power_open = false;
+    switch (row) {
+        0 => s.screen_locked = true,
+        1 => {
+            if (!acpi.sleep()) notifications.show("Sleep is unavailable on this firmware");
+        },
+        2 => {
+            if (acpi.canShutdown()) acpi.shutdown();
+        },
+        3 => acpi.reboot(),
+        else => {},
+    }
+}
+
+fn handleStartMenuClick(x: u64, y: u64) bool {
+    const bounds = startMenuBounds();
+    if (x < bounds.x or x >= bounds.x + bounds.w or y < bounds.y or y >= bounds.y + bounds.h) {
+        s.start_menu_open = false;
+        start_power_open = false;
+        start_all_apps = false;
+        return false;
+    }
+    const rel_x = x - bounds.x;
+    const rel_y = y - bounds.y;
+
+    if (start_power_open) {
+        const flyout = startPowerFlyoutRect(bounds);
+        if (x >= flyout.x and x < flyout.x + flyout.w and y >= flyout.y and y < flyout.y + flyout.h) {
+            startPowerAction(@intCast((y - flyout.y) / start_power_row_height));
+            return true;
+        }
+        start_power_open = false;
+    }
+
+    if (rel_y >= 16 and rel_y < 48) return true;
+
+    const footer_rel = startFooterY(bounds) - bounds.y;
+    if (rel_y >= footer_rel) {
+        if (x >= bounds.x + bounds.w -| 16 -| 40 and x < bounds.x + bounds.w -| 16) {
+            start_power_open = !start_power_open;
+            return true;
+        }
+        const account_end = bounds.x + 16 + 40 + @as(u64, @intCast(nameLen(&s.account_name))) * 6 + 8;
+        if (x >= bounds.x + 16 and x < account_end) {
+            s.start_menu_open = false;
+            s.screen_locked = true;
+        }
+        return true;
+    }
+
+    if (start_all_apps) {
+        if (rel_y >= 60 and rel_y < 88) {
+            start_all_apps = false;
+            return true;
+        }
+        var order: [menu_apps.len]usize = undefined;
+        const count = startAllAppsOrder(&order);
+        const rows = (count + 1) / 2;
+        if (rows != 0 and rel_y >= 88) {
+            const col_w = (bounds.w -| 32) / 2;
+            const col: usize = @intCast((rel_x -| 16) / col_w);
+            const row: usize = @intCast((rel_y - 88) / start_list_row_height);
+            if (col < 2 and row < rows) {
+                const index = col * rows + row;
+                if (index < count) {
+                    launchApp(menu_apps[order[index]]);
+                    start_search = @splat(0);
+                    start_search_len = 0;
+                }
+            }
+        }
+        return true;
+    }
+
+    const all_apps_label = "All apps >";
+    const all_apps_w: u64 = @as(u64, @intCast(all_apps_label.len)) * 6;
+    if (rel_y >= 60 and rel_y < 88 and x >= bounds.x + bounds.w -| 16 -| all_apps_w) {
+        start_all_apps = true;
+        return true;
+    }
+
+    if (start_search_len == 0 and desktop_file_count != 0) {
+        const list_top = startRecommendedTop(bounds) - bounds.y + 28;
+        if (rel_y >= list_top) {
+            const row: usize = @intCast((rel_y - list_top) / start_list_row_height);
+            if (row < @min(desktop_file_count, 3)) {
+                openDesktopFile(row);
+                s.start_menu_open = false;
+                return true;
+            }
+        }
+    }
+
+    if (rel_y >= 88) {
+        const tile_w = startTileWidth(bounds);
+        const col: usize = @intCast((rel_x -| 16) / tile_w);
+        const row: usize = @intCast((rel_y - 88) / start_tile_height);
+        if (col < start_menu_columns) {
+            const target_index = row * start_menu_columns + col;
+            var filtered_index: usize = 0;
+            for (menu_apps) |app| {
+                if (!appMatches(app)) continue;
+                if (filtered_index == target_index) {
+                    launchApp(app);
+                    start_search = @splat(0);
+                    start_search_len = 0;
+                    return true;
+                }
+                filtered_index += 1;
+            }
+        }
+    }
+    return true;
 }
 
 fn quickSettingsBounds() QuickSettingsBounds {
