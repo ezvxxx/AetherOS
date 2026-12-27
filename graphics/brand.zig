@@ -83,8 +83,8 @@ fn over(source: u8, destination: u8, alpha: u8) u8 {
     return @intCast((@as(u32, source) * a + @as(u32, destination) * (255 - a) + 127) / 255);
 }
 
-/// Draw the logo with colors chosen for the requested background theme.
-fn drawLogoForTheme(x: u64, y: u64, size: u64, dark_background: bool) void {
+/// Draw the logo with its original colors, alpha-blended over the frame.
+fn drawLogoForTheme(x: u64, y: u64, size: u64) void {
     const picture = logo orelse return;
     if (size == 0 or picture.width == 0 or picture.height == 0) return;
     const width = @min(size, s.fb.width -| x);
@@ -99,10 +99,9 @@ fn drawLogoForTheme(x: u64, y: u64, size: u64, dark_background: bool) void {
             const source = picture.pixels[sy * picture.width + sx];
             const alpha: u8 = @truncate(source);
             if (alpha == 0) continue;
-            const is_mark = (source >> 24) < 80;
-            const red: u8 = if (is_mark) (if (dark_background) 229 else 48) else (if (dark_background) 155 else 130);
-            const green: u8 = if (is_mark) (if (dark_background) 236 else 60) else (if (dark_background) 180 else 156);
-            const blue: u8 = if (is_mark) (if (dark_background) 238 else 66) else (if (dark_background) 190 else 166);
+            const red: u8 = @truncate(source >> 24);
+            const green: u8 = @truncate(source >> 16);
+            const blue: u8 = @truncate(source >> 8);
             const index = (@as(usize, @intCast(y + dy)) * stride) + @as(usize, @intCast(x + dx));
             const destination = s.pixels[index];
             s.pixels[index] = canvas.color(
@@ -115,7 +114,7 @@ fn drawLogoForTheme(x: u64, y: u64, size: u64, dark_background: bool) void {
 }
 
 pub fn drawLogo(x: u64, y: u64, size: u64) void {
-    drawLogoForTheme(x, y, size, s.dark_theme);
+    drawLogoForTheme(x, y, size);
 }
 
 fn drawSpinnerToBackbuffer(center_x: u64, center_y: u64, phase: usize) void {
@@ -140,7 +139,7 @@ pub fn drawBootSplash() void {
     const logo_size = @min(@as(u64, 160), @min(s.fb.width, s.fb.height) / 3);
     const center_x = s.fb.width / 2;
     const center_y = s.fb.height / 2;
-    drawLogoForTheme(center_x -| logo_size / 2, center_y -| 126, logo_size, true);
+    drawLogoForTheme(center_x -| logo_size / 2, center_y -| 126, logo_size);
     drawSpinnerToBackbuffer(center_x, center_y +| 88, spinner_frame);
     canvas.presentFrame();
 }
