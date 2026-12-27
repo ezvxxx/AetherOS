@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "AetherOS website"
+    url: "https://aether-os.lol/"
+    about: "Visit the project website"

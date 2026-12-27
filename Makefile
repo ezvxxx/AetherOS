@@ -8,18 +8,18 @@ OVMF_CODE ?= /usr/share/edk2/x64/OVMF_CODE.4m.fd
 OVMF_VARS_TEMPLATE ?= /usr/share/edk2/x64/OVMF_VARS.4m.fd
 BUILD := build
 export ZIG_GLOBAL_CACHE_DIR ?= $(abspath $(BUILD)/zig-global-cache)
-ZIG_SOURCES := $(shell find arch apps boot drivers fs graphics memory network process shell system ui third_party -type f -name '*.zig' -print 2>/dev/null)
+ZIG_SOURCES := $(shell find Kernel/Arch Kernel/Apps Kernel/Boot Kernel/Drivers Kernel/Fs Kernel/Graphics Kernel/Memory Kernel/Network Kernel/Process Kernel/Shell Kernel/System Kernel/Ui ThirdParty -type f -name '*.zig' -print 2>/dev/null)
 
 KERNEL := $(BUILD)/kernel.elf
 EFI_LOADER := $(BUILD)/BOOTX64.EFI
 ESP := $(BUILD)/aetheros-esp.img
 ISO := $(BUILD)/aetheros.iso
 OVMF_VARS := $(BUILD)/uefi-vars.fd
-H264_SOURCES := $(sort $(wildcard third_party/tinyh264/native/*.c))
-H264_OBJECTS := $(patsubst third_party/tinyh264/native/%.c,$(BUILD)/h264_%.o,$(H264_SOURCES))
+H264_SOURCES := $(sort $(wildcard ThirdParty/tinyh264/native/*.c))
+H264_OBJECTS := $(patsubst ThirdParty/tinyh264/native/%.c,$(BUILD)/h264_%.o,$(H264_SOURCES))
 MP3_OBJECT := $(BUILD)/aether_mp3.o
 INTERRUPT_OBJECT := $(BUILD)/interrupt_stubs.o
-PY_HELPER := tools/linux_boot_image.py
+PY_HELPER := Tools/linux_boot_image.py
 
 .PHONY: all kernel iso run clean help
 
@@ -52,28 +52,29 @@ help:
 $(BUILD):
 	mkdir -p $@
 
-$(INTERRUPT_OBJECT): arch/interrupt_stubs.S | $(BUILD)
+$(INTERRUPT_OBJECT): Kernel/Arch/interrupt_stubs.S | $(BUILD)
 	$(ZIG) build-obj $< -target x86_64-freestanding-none -femit-bin=$@
 
-$(MP3_OBJECT): third_party/minimp3/aether_mp3.c | $(BUILD)
-	$(ZIG) build-obj $< -target x86_64-freestanding-none -O ReleaseFast -fno-builtin -Ithird_party/minimp3 -femit-bin=$@
+$(MP3_OBJECT): ThirdParty/minimp3/aether_mp3.c | $(BUILD)
+	$(ZIG) build-obj $< -target x86_64-freestanding-none -O ReleaseFast -fno-builtin -IThirdParty/minimp3 -femit-bin=$@
 
-$(BUILD)/h264_%.o: third_party/tinyh264/native/%.c | $(BUILD)
+$(BUILD)/h264_%.o: ThirdParty/tinyh264/native/%.c | $(BUILD)
 	$(ZIG) build-obj $< -target x86_64-freestanding-none -O ReleaseFast -fno-builtin \
-		-Ithird_party/tinyh264/port -Ithird_party/tinyh264/native -femit-bin=$@
+		-IThirdParty/tinyh264/port -IThirdParty/tinyh264/native -femit-bin=$@
 
-$(KERNEL): kernel.zig assets/aetheros-logo.png assets/fonts/AetherWebFallback.bin $(ZIG_SOURCES) $(INTERRUPT_OBJECT) $(MP3_OBJECT) $(H264_OBJECTS)
+$(KERNEL): Kernel/Kernel.zig Kernel/Assets/aetheros-logo.png Kernel/Assets/fonts/AetherWebFallback.bin $(ZIG_SOURCES) $(INTERRUPT_OBJECT) $(MP3_OBJECT) $(H264_OBJECTS)
 	$(ZIG) build-exe $(INTERRUPT_OBJECT) $(MP3_OBJECT) $(H264_OBJECTS) \
 		-target x86_64-freestanding-none -mcmodel=kernel -mno-red-zone \
-		-O ReleaseFast -fstrip -fentry=_start -Tlinker.ld -femit-bin=$(KERNEL) \
-		--dep z2dimg --dep z2d --dep vp8 -Mroot=kernel.zig \
-		--dep z2d --dep riff --dep vp8 -Mz2dimg=third_party/z2dimg/root.zig \
-		--dep z2d_options -Mz2d=third_party/z2d/src/z2d.zig \
-		-Mz2d_options=third_party/z2d_options.zig \
-		-Mriff=third_party/riff/root.zig -Mvp8=third_party/vp8/root.zig
+		-O ReleaseFast -fstrip -fentry=_start -TKernel/Linker.ld -femit-bin=$(KERNEL) \
+		--dep z2dimg --dep z2d --dep vp8 --dep examples -Mroot=Kernel/Kernel.zig \
+		--dep z2d --dep riff --dep vp8 -Mz2dimg=ThirdParty/z2dimg/root.zig \
+		--dep z2d_options -Mz2d=ThirdParty/z2d/src/z2d.zig \
+		-Mz2d_options=ThirdParty/z2d_options.zig \
+		-Mriff=ThirdParty/riff/root.zig -Mvp8=ThirdParty/vp8/root.zig \
+		-Mexamples=Examples/Examples.zig
 	$(PYTHON) $(PY_HELPER) compact $(KERNEL)
 
-$(EFI_LOADER): boot/uefi.zig | $(BUILD)
+$(EFI_LOADER): Kernel/Boot/uefi.zig | $(BUILD)
 	$(ZIG) build-exe $< -target x86_64-uefi -O ReleaseSmall -fstrip -femit-bin=$@
 
 $(ESP): $(EFI_LOADER) $(KERNEL) $(PY_HELPER)

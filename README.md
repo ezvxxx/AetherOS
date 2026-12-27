@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/aetheros-logo.png" alt="AetherOS" width="180">
+  <img src="Kernel/Assets/aetheros-logo.png" alt="AetherOS" width="180">
 </p>
 
 <p align="center">
@@ -38,12 +38,27 @@ AetherOS is an experimental x86-64 operating system with its own UEFI loader, a 
 - Built-in Settings, System Info, Users, Network Status, and About apps are authored in `.aeth`, compiled to `.ath`, and embedded in the OS
 - Basic `.sh` scripts with comments and sequential built-in commands
 
+## Repository structure
+
+```text
+Kernel/        Kernel source (Arch, Apps, Boot, Drivers, Fs, Graphics, Memory,
+               Network, Process, Shell, System, Ui, embedded Assets, ...)
+ThirdParty/    Vendored dependencies (z2d, vp8, tinyh264, minimp3, riff, ...)
+Examples/      Example AetherLang programs and user-mode ELF examples
+Sdk/           Public SDK headers for user-mode programs
+Tools/         Host-side Python build/helper scripts
+Docs/          Documentation
+Website/       Static landing page source (aether-os.lol)
+Makefile       Linux/macOS build entry point
+Build.ps1      Windows build entry point
+```
+
 ## Build on Windows
 
 Install Zig 0.17.x and `xorriso`, then run:
 
 ```powershell
-.\build.ps1 -Iso
+.\Build.ps1 -Iso
 ```
 
 The ISO is written to `build\aetheros.iso`.
@@ -89,7 +104,7 @@ std.os.info(36, 72, blue);
 
 Build it in Studio to create an `.ath` app.
 
-See [the AetherLang SDK reference](docs/aetherlang-api.md) for UI, OS, graphics, filesystem, package, and event APIs. Embedded app binaries are in `apps/builtin/`; rebuild them with `python tools/build_builtin_apps.py`. Example AetherLang programs are in `examples/aetherlang/`.
+See [the AetherLang SDK reference](Docs/aetherlang-api.md) for UI, OS, graphics, filesystem, package, and event APIs. Embedded app binaries are in `Kernel/Apps/builtin/`; rebuild them with `python Tools/build_builtin_apps.py`. Example AetherLang programs are in `Examples/aetherlang/`.
 
 ## Run a shell script
 
@@ -110,7 +125,7 @@ Run it from Terminal with `sh hello.sh` (or `./hello.sh`). Scripts support blank
 Build the small freestanding example:
 
 ```powershell
-.\examples\build-user.ps1
+.\Examples\build-user.ps1
 ```
 
 Copy `build\hello.elf` to a FAT32 USB drive, connect it, then in AetherOS Terminal run:
@@ -125,3 +140,7 @@ The first ELF loader accepts static x86-64 `ET_EXEC` files up to 1 MiB, with loa
 ## Project status
 
 AetherOS is experimental and hardware support is still limited. USB hot-plug currently covers xHCI mass-storage devices; other USB device classes are not yet supported.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and the pull request workflow, and the [Code of Conduct](CODE_OF_CONDUCT.md) for community guidelines.
