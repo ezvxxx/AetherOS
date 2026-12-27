@@ -12,7 +12,8 @@ const user_stack: u64 = user_limit - page_size;
 const user_stack_top: u64 = user_stack + page_size;
 const kernel_stack_size = 8192;
 const process_capacity = 4;
-const batch_capacity = 2;
+const batch_capacity = process_capacity;
+const demo_count = 2;
 const max_elf_pages = 256;
 const max_elf_segments = 16;
 
@@ -69,6 +70,9 @@ const Process = struct {
     yield_count: u32 = 0,
     exit_code: u64 = 0,
     ipc_enabled: bool = false,
+    capabilities: u32 = 0,
+    limits: Limits = .{},
+    output_used: usize = 0,
     inbox: [8]Message = @splat(.{}),
     inbox_len: usize = 0,
 };
@@ -86,6 +90,28 @@ var process_list_len: usize = 0;
 pub var last_fault_vector: u64 = 0;
 pub var last_fault_address: u64 = 0;
 pub var user_fault_count: u64 = 0;
+
+pub const Capability = struct {
+    pub const output: u32 = 1 << 0;
+    pub const scheduling: u32 = 1 << 1;
+    pub const identity: u32 = 1 << 2;
+    pub const clock: u32 = 1 << 3;
+    pub const ipc: u32 = 1 << 4;
+    pub const all: u32 = Capability.output | scheduling | identity | clock | ipc;
+};
+
+pub const Limits = struct {
+    pages: usize = max_elf_pages,
+    syscalls: u32 = 100_000,
+    output_bytes: usize = 512,
+};
+
+pub const Launch = struct {
+    name: []const u8,
+    image: []const u8,
+    capabilities: u32 = Capability.output | Capability.scheduling | Capability.identity | Capability.clock,
+    limits: Limits = .{},
+};
 
 pub const Syscall = struct {
     pub const write: u64 = 1;
@@ -182,8 +208,9 @@ fn initializeUserFrame(process: *Process, entry: u64, stack_pointer: u64) void {
 
 /// Load a bounded, statically linked ELF64 x86-64 executable into its own
 /// address space. Dynamic linking, relocations and interpreters are unsupported.
-fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const u8) bool {
+fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const u8, limits: Limits) bool {
     process.* = .{};
+    process.limits = limits;
     process.pid = pid;
     process.state = .ready;
     setName(process, name);
@@ -254,7 +281,7 @@ fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const 
 
         var page_virtual = page_start;
         while (page_virtual < page_end) : (page_virtual += page_size) {
-            if (mapped_count >= max_elf_pages - 1 or findMappedPage(mapped_pages[0..mapped_count], page_virtual) != null) {
+            if (mapped_count + 1 >= @min(max_elf_pages, limits.pages) or findMappedPage(mapped_pages[0..mapped_count], page_virtual) != null) {
                 cleanupProcess(process);
                 return false;
             }
@@ -317,6 +344,7 @@ fn makeProcess(process: *Process, pid: u32, name: []const u8, message: []const u
     process.* = .{};
     process.pid = pid;
     process.ipc_enabled = true;
+    process.capabilities = Capability.all;
     process.state = .ready;
     setName(process, name);
 
@@ -484,16 +512,39 @@ fn switchTo(slot: usize) ?*SyscallFrame {
 fn dispatch(frame: *SyscallFrame) usize {
     const process = &processes[current_slot];
     process.frame = frame;
-    process.syscall_count +%= 1;
+    if (process.syscall_count >= process.limits.syscalls) {
+        process.exit_code = 0xffffffffffffffff;
+        process.state = .exited;
+        if (nextRunnable(current_slot)) |next| {
+            if (switchTo(next)) |next_frame| return @intFromPtr(next_frame);
+        }
+        vm.switchAddressSpace(kernel_root);
+        return 0;
+    }
+    process.syscall_count += 1;
+    const required: u32 = switch (frame.rax) {
+        Syscall.write => Capability.output,
+        Syscall.yield => Capability.scheduling,
+        Syscall.get_pid => Capability.identity,
+        Syscall.uptime_ticks => Capability.clock,
+        Syscall.ipc_send, Syscall.ipc_receive => Capability.ipc,
+        Syscall.exit => 0,
+        else => { frame.rax = denied; return @intFromPtr(frame); },
+    };
+    if ((process.capabilities & required) != required) {
+        frame.rax = denied;
+        return @intFromPtr(frame);
+    }
     switch (frame.rax) {
         Syscall.write => { // write(user_ptr, length), limited to mapped user pages.
             const start = frame.rdi;
             const length = frame.rsi;
-            if (!validUserRead(start, length)) {
+            if (length > process.limits.output_bytes -| process.output_used or !validUserRead(start, length)) {
                 frame.rax = @as(u64, 0xffffffffffffffff);
             } else {
                 const source: [*]const u8 = @ptrFromInt(start);
                 frame.rax = appendOutput(source[0..@intCast(length)]);
+                process.output_used += @intCast(frame.rax);
             }
             return @intFromPtr(frame);
         },
@@ -582,7 +633,7 @@ pub fn runDemo() ?[]const u8 {
     const messages = [_][]const u8{ message_a, message_b };
     const names = [_][]const u8{ "demo-a", "demo-b" };
 
-    for (0..batch_capacity) |index| {
+    for (0..demo_count) |index| {
         const slot = freeSlot() orelse break;
         const pid = next_pid;
         next_pid +%= 1;
@@ -595,7 +646,7 @@ pub fn runDemo() ?[]const u8 {
         batch[index] = slot;
         batch_count += 1;
     }
-    if (batch_count != batch_capacity) {
+    if (batch_count != demo_count) {
         for (batch[0..batch_count]) |created| discardProcess(&processes[created]);
         batch_count = 0;
         return null;
@@ -622,37 +673,50 @@ pub fn runElf(name: []const u8, image: []const u8) []const u8 {
     return runElfWithIpc(name, image, false);
 }
 
-/// IPC is opt-in. The current synchronous ELF runner has one process per batch.
 pub fn runElfWithIpc(name: []const u8, image: []const u8, allow_ipc: bool) []const u8 {
+    var launch = Launch{ .name = name, .image = image };
+    if (allow_ipc) launch.capabilities |= Capability.ipc;
+    return runElfBatch(&.{launch});
+}
+
+/// Launch static ELF64 images together. Each process has its own address space,
+/// capability mask, page budget, syscall budget and output budget.
+pub fn runElfBatch(launches: []const Launch) []const u8 {
     if (!gdt.isReady() or batch_count != 0) return "ELF runner is busy or unavailable";
+    if (launches.len == 0 or launches.len > batch_capacity) return "Invalid ELF batch size";
+    for (launches) |launch| {
+        if (launch.capabilities & ~Capability.all != 0 or launch.limits.pages < 2 or
+            launch.limits.pages > max_elf_pages or launch.limits.syscalls == 0 or
+            launch.limits.output_bytes > output.len) return "Invalid capabilities or resource limits";
+    }
     output_len = 0;
     kernel_root = vm.currentRoot();
-    const slot = freeSlot() orelse return "No process slot is available";
-    const pid = next_pid;
-    next_pid +%= 1;
-    if (!loadElfProcess(&processes[slot], pid, name, image)) {
-        discardProcess(&processes[slot]);
-        return "Could not load ELF: expected static x86-64 ELF64";
-    }
-
-    processes[slot].ipc_enabled = allow_ipc;
-    batch[0] = slot;
-    batch_count = 1;
-    current_slot = slot;
-    processes[slot].state = .running;
-    const frame = processes[slot].frame orelse {
-        cleanupProcess(&processes[slot]);
+    defer {
+        vm.switchAddressSpace(kernel_root);
+        for (batch[0..batch_count]) |slot| discardProcess(&processes[slot]);
         batch_count = 0;
-        return "ELF process has no entry frame";
-    };
-    vm.switchAddressSpace(processes[slot].root);
-    gdt.setKernelStack(stackTop(&processes[slot]));
+    }
+    for (launches) |launch| {
+        const slot = freeSlot() orelse return "No process slot is available";
+        const pid = next_pid;
+        next_pid +%= 1;
+        if (!loadElfProcess(&processes[slot], pid, launch.name, launch.image, launch.limits)) {
+            discardProcess(&processes[slot]);
+            return "Could not load ELF within resource limits";
+        }
+        processes[slot].capabilities = launch.capabilities;
+        processes[slot].ipc_enabled = (launch.capabilities & Capability.ipc) != 0;
+        batch[batch_count] = slot;
+        batch_count += 1;
+    }
+    const first = batch[0];
+    const frame = processes[first].frame orelse return "ELF process has no entry frame";
+    current_slot = first;
+    processes[first].state = .running;
+    vm.switchAddressSpace(processes[first].root);
+    gdt.setKernelStack(stackTop(&processes[first]));
     aether_enter_user(frame.rip, frame.rsp);
-
-    vm.switchAddressSpace(kernel_root);
-    cleanupProcess(&processes[slot]);
-    batch_count = 0;
-    if (output_len == 0) return "ELF process exited (no output)";
+    if (output_len == 0) return "ELF batch exited (no output)";
     return output[0..output_len];
 }
 
@@ -747,3 +811,4 @@ pub fn list() []const u8 {
     }
     return if (found) process_list_buffer[0..process_list_len] else "No user processes have run";
 }
+
