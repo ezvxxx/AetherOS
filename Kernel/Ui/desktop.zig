@@ -1,5 +1,6 @@
 const system_icons = @import("../Graphics/system_icons.zig");
 const app_icons = @import("../Graphics/app_icons.zig");
+const brand = @import("../Graphics/brand.zig");
 const std = @import("std");
 const s = @import("../System/state.zig");
 const canvas = @import("../Graphics/canvas.zig");
@@ -1753,7 +1754,7 @@ pub fn drawTaskSwitcher() void {
     const selected_tile = if (s.dark_theme) canvas.color(72, 72, 74) else canvas.color(220, 220, 220);
     const ink = if (s.dark_theme) canvas.color(245, 245, 245) else canvas.color(28, 28, 28);
     const muted = if (s.dark_theme) canvas.color(165, 165, 165) else canvas.color(105, 105, 105);
-    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
+    const accent = if (s.dark_theme) canvas.color(185, 175, 255) else canvas.color(117, 101, 232);
     canvas.fillRoundedRect(x, y, @min(card_w, s.fb.width -| x), @min(card_h, s.fb.height -| y), 12, panel);
     font.drawText(x + 14, y + 12, "Switch window", 1, accent);
     for (s.windows, 0..) |win, index| {
@@ -2551,7 +2552,7 @@ pub fn drawWindow(index: usize) void {
     const border = if (s.dark_theme) canvas.color(69, 69, 69) else canvas.color(205, 205, 205);
     const text = if (s.dark_theme) canvas.color(238, 238, 238) else canvas.color(32, 32, 32);
     const muted = if (s.dark_theme) canvas.color(158, 158, 158) else canvas.color(95, 95, 95);
-    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
+    const accent = if (s.dark_theme) canvas.color(185, 175, 255) else canvas.color(117, 101, 232);
     canvas.fillRoundedRect(win.x, win.y, win.w, win.h, 8, border);
     canvas.fillRoundedRect(win.x + 1, win.y + 1, win.w -| 2, win.h -| 2, 7, panel);
     canvas.fillRoundedTopRect(win.x + 1, win.y + 1, win.w -| 2, 29, 7, title);
@@ -3183,7 +3184,7 @@ pub fn unlockScreen() void {
 
 fn drawDesktopShortcuts() void {
     const ink = if (s.dark_theme) canvas.color(242, 242, 242) else canvas.color(34, 34, 34);
-    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
+    const accent = if (s.dark_theme) canvas.color(185, 175, 255) else canvas.color(117, 101, 232);
     for (desktop_files[0..desktop_file_count], 0..) |entry, index| {
         const position = desktopFilePosition(index) orelse continue;
         const item_id = shortcut_capacity + index;
@@ -3443,15 +3444,6 @@ fn taskbarButtonHovered(x: u64) bool {
         s.mouse_x >= x and s.mouse_x < x + taskbarButtonSize();
 }
 
-fn drawWindowsLogo(x: u64, y: u64, size: u64, ink: u32) void {
-    const gap = @max(1, size / 10);
-    const square = (size -| gap) / 2;
-    canvas.fillRoundedRect(x, y, square, square, 1, ink);
-    canvas.fillRoundedRect(x + square + gap, y, square, square, 1, ink);
-    canvas.fillRoundedRect(x, y + square + gap, square, square, 1, ink);
-    canvas.fillRoundedRect(x + square + gap, y + square + gap, square, square, 1, ink);
-}
-
 fn drawSearchGlyph(x: u64, y: u64, size: u64, ink: u32, bg: u32) void {
     const ring = size * 3 / 4;
     const thickness = @max(1, size / 10);
@@ -3539,13 +3531,13 @@ pub fn drawDockRegion() void {
 
 pub fn drawDock() void {
     const panel = if (s.dark_theme) canvas.color(32, 32, 32) else canvas.color(243, 243, 243);
-    const accent = if (s.dark_theme) canvas.color(96, 205, 255) else canvas.color(0, 103, 192);
+    const accent = if (s.dark_theme) canvas.color(185, 175, 255) else canvas.color(117, 101, 232);
     const white = if (s.dark_theme) canvas.color(245, 246, 248) else canvas.color(30, 32, 38);
     const muted = if (s.dark_theme) canvas.color(195, 198, 204) else canvas.color(95, 98, 105);
     const dock = dockLayout();
     const dock_y = dock.y;
     const bar_height = s.fb.height -| dock_y;
-    // Windows 11 taskbar: a full-width opaque bar with a hairline top edge.
+    // Taskbar: a full-width opaque bar with a hairline top edge.
     canvas.fillRect(0, dock_y, s.fb.width, bar_height, panel);
     const edge = if (s.dark_theme) canvas.color(60, 60, 60) else canvas.color(226, 226, 226);
     canvas.fillRect(0, dock_y, s.fb.width, 1, edge);
@@ -3557,10 +3549,10 @@ pub fn drawDock() void {
     const hover_color = if (s.dark_theme) canvas.color(66, 66, 66) else canvas.color(223, 223, 223);
     const active_color = if (s.dark_theme) canvas.color(52, 52, 52) else canvas.color(232, 232, 232);
 
-    // Start button with the Windows logo.
+    // Start button with the AetherOS logo.
     const start_x = taskbarStartX();
     if (taskbarButtonHovered(start_x) or s.start_menu_open) canvas.fillRoundedRect(start_x, button_y, button_size, button_size, dockMetric(4), hover_color);
-    drawWindowsLogo(start_x + icon_offset, button_y + icon_offset, icon_size, white);
+    brand.drawLogo(start_x + icon_offset, button_y + icon_offset, icon_size);
 
     // Search button.
     const search_x = taskbarSearchX();
