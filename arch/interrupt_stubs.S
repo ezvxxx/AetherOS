@@ -91,6 +91,8 @@ aether_load_gdt:
 .global aether_enter_user
 .type aether_enter_user,@function
 aether_enter_user:
+    /* The continuation can be resumed from an interrupt gate, which clears IF. */
+    pushfq
     pushq %rbx
     pushq %rbp
     pushq %r12
@@ -156,6 +158,7 @@ aether_user_return:
     popq %r12
     popq %rbp
     popq %rbx
+    popfq
     ret
 3:
     cli

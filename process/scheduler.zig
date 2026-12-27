@@ -69,6 +69,7 @@ const Process = struct {
     syscall_count: u32 = 0,
     yield_count: u32 = 0,
     exit_code: u64 = 0,
+    deadline_reached: bool = false,
     ipc_enabled: bool = false,
     capabilities: u32 = 0,
     limits: Limits = .{},
@@ -526,7 +527,15 @@ fn expired(process: *const Process) bool {
 
 fn stopExpired(process: *Process) void {
     process.exit_code = denied;
+    process.deadline_reached = true;
     process.state = .exited;
+}
+
+fn interruptsEnabled() bool {
+    const flags = asm volatile ("pushfq; popq %[flags]"
+        : [flags] "=r" (-> u64),
+    );
+    return (flags & 0x200) != 0;
 }
 
 /// Called only with interrupts disabled. Kernel-mode IRQs never switch stacks.
@@ -561,6 +570,7 @@ fn dispatch(frame: *SyscallFrame) usize {
     const process = &processes[current_slot];
     process.frame = frame;
     if (expired(process) or process.syscall_count >= process.limits.syscalls) {
+        process.deadline_reached = expired(process);
         process.exit_code = 0xffffffffffffffff;
         process.state = .exited;
         if (nextRunnable(current_slot)) |next| {
@@ -724,6 +734,7 @@ fn testElf(busy: bool) [256]u8 {
 /// Exercise the ELF loader and timer without a cooperative yield in the spinner.
 pub fn runPreemptionTest() []const u8 {
     if (!gdt.isReady() or batch_count != 0) return "Scheduler test unavailable";
+    if (!interruptsEnabled()) return "Scheduler test requires interrupts";
     output_len = 0;
     kernel_root = vm.currentRoot();
     defer {
@@ -754,6 +765,9 @@ pub fn runPreemptionTest() []const u8 {
     vm.switchAddressSpace(processes[first].root);
     gdt.setKernelStack(stackTop(&processes[first]));
     aether_enter_user(frame.rip, frame.rsp, &processes[first].fx);
+    if (!interruptsEnabled()) return "FAIL: kernel interrupts were not restored";
+    const resumed_tick = system.uptime();
+    while (system.uptime() -% resumed_tick < 2) asm volatile ("hlt");
     vm.switchAddressSpace(kernel_root);
     const spinner = &processes[batch[0]];
     const witness = &processes[batch[1]];
@@ -865,6 +879,9 @@ pub fn runElfBatch(launches: []const Launch) []const u8 {
     vm.switchAddressSpace(processes[first].root);
     gdt.setKernelStack(stackTop(&processes[first]));
     aether_enter_user(frame.rip, frame.rsp, &processes[first].fx);
+    for (batch[0..batch_count]) |slot| {
+        if (processes[slot].deadline_reached) return "Process stopped: wall-clock deadline reached";
+    }
     if (output_len == 0) return "ELF batch exited (no output)";
     return output[0..output_len];
 }
