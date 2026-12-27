@@ -272,21 +272,27 @@ pub fn drawWallpaper() void {
 
 /// A soft, darkened copy of the current wallpaper for the lock screen.
 /// Two full-resolution box passes avoid block artifacts from downsampling.
-pub fn drawBlurredWallpaper() void {
+/// The cache is generated on demand and shared with acrylic surface drawing.
+fn ensureBlurredCache() bool {
     const w: usize = @intCast(s.fb.width);
     const h: usize = @intCast(s.fb.height);
-    if (w == 0 or h == 0) return;
+    if (w == 0 or h == 0) return false;
     if (blurred_wallpaper == null or blurred_width != w or blurred_height != h or blurred_wallpaper_stretch == null or blurred_wallpaper_stretch.? != wallpaper_stretch or blurred_generation != wallpaper_image.desktopWallpaperGeneration()) {
+        // Populate the sharp wallpaper cache without touching the screen,
+        // even when the caller has an active clip region.
+        const saved = canvas.clipBounds();
+        canvas.setClip(0, 0, 0, 0);
         drawWallpaper();
-        const original = wallpaper_cache orelse return;
-        const count = std.math.mul(usize, w, h) catch return;
-        const bytes = std.math.mul(usize, count, 4) catch return;
-        if (bytes > 128 * 1024 * 1024) return;
+        canvas.setClip(saved.left, saved.top, saved.right -| saved.left, saved.bottom -| saved.top);
+        const original = wallpaper_cache orelse return false;
+        const count = std.math.mul(usize, w, h) catch return false;
+        const bytes = std.math.mul(usize, count, 4) catch return false;
+        if (bytes > 128 * 1024 * 1024) return false;
         const pages = (bytes + 4095) / 4096;
-        const temp_memory = vm.allocatePages(pages) orelse return;
+        const temp_memory = vm.allocatePages(pages) orelse return false;
         const output_memory = vm.allocatePages(pages) orelse {
             for (0..pages) |i| vm.freePage(@intFromPtr(temp_memory) + @as(u64, @intCast(i)) * 4096);
-            return;
+            return false;
         };
         const temp: [*]u32 = @ptrCast(@alignCast(temp_memory));
         const output: [*]u32 = @ptrCast(@alignCast(output_memory));
@@ -337,6 +343,23 @@ pub fn drawBlurredWallpaper() void {
         blurred_wallpaper_stretch = wallpaper_stretch;
         blurred_generation = wallpaper_image.desktopWallpaperGeneration();
     }
+    return blurred_wallpaper != null;
+}
+
+/// The cached blurred wallpaper for custom compositing (acrylic surfaces).
+/// Pixels are in framebuffer format, row-major, width×height.
+pub const BlurCache = struct { pixels: [*]const u32, width: usize, height: usize };
+
+pub fn blurredCache() ?BlurCache {
+    if (!ensureBlurredCache()) return null;
+    const cache = blurred_wallpaper orelse return null;
+    return .{ .pixels = cache, .width = blurred_width, .height = blurred_height };
+}
+
+pub fn drawBlurredWallpaper() void {
+    if (!ensureBlurredCache()) return;
+    const w: usize = @intCast(s.fb.width);
+    const h: usize = @intCast(s.fb.height);
     const cache = blurred_wallpaper orelse return;
     const stride: usize = @intCast(s.fb.pitch / 4);
     for (0..h) |row| @memcpy(s.pixels[row * stride .. row * stride + w], cache[row * w .. row * w + w]);
