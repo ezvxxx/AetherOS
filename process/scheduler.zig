@@ -4,13 +4,14 @@ const gdt = @import("../arch/gdt.zig");
 const pmm = @import("../memory/pmm.zig");
 const vm = @import("../memory/vm.zig");
 const system = @import("../system/state.zig");
+const posix_fs = @import("posix_fs.zig");
 
 const page_size: u64 = pmm.page_size;
 const user_code: u64 = 0x0000008000000000;
 const user_limit: u64 = 0x0000010000000000;
 const user_stack: u64 = user_limit - page_size;
 const user_stack_top: u64 = user_stack + page_size;
-const kernel_stack_size = 8192;
+const kernel_stack_size = 65536;
 const process_capacity = 4;
 const batch_capacity = process_capacity;
 const demo_count = 2;
@@ -80,6 +81,7 @@ const Process = struct {
     preemptions: u64 = 0,
     inbox: [8]Message = @splat(.{}),
     inbox_len: usize = 0,
+    descriptors: posix_fs.Table = .{},
 };
 
 var processes: [process_capacity]Process = @splat(.{});
@@ -102,7 +104,9 @@ pub const Capability = struct {
     pub const identity: u32 = 1 << 2;
     pub const clock: u32 = 1 << 3;
     pub const ipc: u32 = 1 << 4;
-    pub const all: u32 = Capability.output | scheduling | identity | clock | ipc;
+    pub const fs_read: u32 = 1 << 5;
+    pub const fs_write: u32 = 1 << 6;
+    pub const all: u32 = Capability.output | scheduling | identity | clock | ipc | fs_read | fs_write;
 };
 
 pub const Limits = struct {
@@ -115,7 +119,7 @@ pub const Limits = struct {
 pub const Launch = struct {
     name: []const u8,
     image: []const u8,
-    capabilities: u32 = Capability.output | Capability.scheduling | Capability.identity | Capability.clock,
+    capabilities: u32 = Capability.output | Capability.scheduling | Capability.identity | Capability.clock | Capability.fs_read,
     limits: Limits = .{},
 };
 
@@ -653,6 +657,201 @@ pub export fn aether_syscall_schedule(frame: *SyscallFrame, fx: [*]u8) callconv(
     @memcpy(&processes[old_slot].fx, fx[0..512]);
     processes[old_slot].fx_ready = true;
     const result = dispatch(frame);
+    if (result != 0 and current_slot != old_slot and processes[current_slot].fx_ready)
+        @memcpy(fx[0..512], &processes[current_slot].fx);
+    return result;
+}
+
+// Linux x86-64 syscall numbers, entered through int 0x81. Negative errno
+// values are returned directly in RAX. The native int 0x80 ABI is unchanged.
+fn errno(code: u64) u64 {
+    return 0 -% code;
+}
+
+fn fileError(err: posix_fs.Error) u64 {
+    return errno(switch (err) {
+        error.NoDevice => 19, error.NoEntry => 2, error.Exists => 17,
+        error.IsDirectory => 21, error.NotDirectory => 20, error.BadFd => 9,
+        error.Invalid => 22, error.TooLarge => 27, error.Io => 5,
+        error.TooMany => 24, error.Access => 13,
+    });
+}
+
+fn copyPath(pointer: u64, path: *[posix_fs.max_path]u8) ?[]const u8 {
+    var len: usize = 0;
+    while (len < path.len) : (len += 1) {
+        const address = @addWithOverflow(pointer, @as(u64, @intCast(len)));
+        if (address[1] != 0 or !validUserRead(address[0], 1)) return null;
+        const byte: *const u8 = @ptrFromInt(address[0]);
+        path[len] = byte.*;
+        if (path[len] == 0) return path[0..len];
+    }
+    return null;
+}
+
+fn posixOpen(process: *Process, pointer: u64, flags: u64) u64 {
+    if ((process.capabilities & Capability.fs_read) == 0) return errno(13);
+    var path: [posix_fs.max_path]u8 = undefined;
+    const name = copyPath(pointer, &path) orelse return errno(14);
+    return posix_fs.open(&process.descriptors, name, flags,
+        (process.capabilities & Capability.fs_write) != 0) catch |err| return fileError(err);
+}
+
+fn posixDispatch(frame: *SyscallFrame) usize {
+    const process = &processes[current_slot];
+    process.frame = frame;
+    if (expired(process) or process.syscall_count >= process.limits.syscalls) {
+        process.deadline_reached = expired(process);
+        process.exit_code = denied;
+        process.state = .exited;
+        if (nextRunnable(current_slot)) |next| {
+            if (switchTo(next)) |next_frame| return @intFromPtr(next_frame);
+        }
+        vm.switchAddressSpace(kernel_root);
+        return 0;
+    }
+    process.syscall_count += 1;
+    const number = frame.rax;
+    switch (number) {
+        60, 231 => { // exit / exit_group (one thread per process)
+            process.exit_code = frame.rdi & 255;
+            process.state = .exited;
+            if (nextRunnable(current_slot)) |next| {
+                if (switchTo(next)) |next_frame| return @intFromPtr(next_frame);
+            }
+            vm.switchAddressSpace(kernel_root);
+            return 0;
+        },
+        39, 186 => { // getpid / gettid
+            frame.rax = if ((process.capabilities & Capability.identity) != 0) process.pid else errno(13);
+        },
+        110 => { // getppid: the synchronous launcher has no user parent
+            frame.rax = if ((process.capabilities & Capability.identity) != 0) 0 else errno(13);
+        },
+        228 => { // clock_gettime(CLOCK_MONOTONIC, timespec)
+            if ((process.capabilities & Capability.clock) == 0) frame.rax = errno(13)
+            else if (frame.rdi != 1) frame.rax = errno(22)
+            else if (!validUserWrite(frame.rsi, 16)) frame.rax = errno(14)
+            else {
+                const ticks = system.uptime();
+                const ts: *align(1) [2]u64 = @ptrFromInt(frame.rsi);
+                ts[0] = ticks / 100;
+                ts[1] = (ticks % 100) * 10_000_000;
+                frame.rax = 0;
+            }
+        },
+        24 => { // sched_yield
+            if ((process.capabilities & Capability.scheduling) == 0) {
+                frame.rax = errno(13);
+            } else {
+                frame.rax = 0;
+                process.yield_count +%= 1;
+                process.state = .ready;
+                if (nextRunnable(current_slot)) |next| {
+                    if (switchTo(next)) |next_frame| return @intFromPtr(next_frame);
+                }
+                process.state = .running;
+            }
+        },
+        2 => { // open(path, flags, mode); mode reserved
+            frame.rax = posixOpen(process, frame.rdi, frame.rsi);
+        },
+        3 => { // close
+            const fd = frame.rdi;
+            if (fd < 3) {
+                if (!process.descriptors.standard_open[@intCast(fd)]) frame.rax = errno(9)
+                else { process.descriptors.standard_open[@intCast(fd)] = false; frame.rax = 0; }
+            } else {
+                posix_fs.close(&process.descriptors, fd) catch |err| {
+                    frame.rax = fileError(err);
+                    return @intFromPtr(frame);
+                };
+                frame.rax = 0;
+            }
+        },
+        0, 1 => { // read / write
+            const fd = frame.rdi;
+            const ptr = frame.rsi;
+            const len = frame.rdx;
+            if (fd >= posix_fs.fd_count or (fd >= 3 and !process.descriptors.files[@intCast(fd)].used)) {
+                frame.rax = errno(9);
+            } else if (fd < 3 and !process.descriptors.standard_open[@intCast(fd)]) {
+                frame.rax = errno(9);
+            } else if (number == 0 and fd != 0 and fd < 3 or number == 1 and fd == 0) {
+                frame.rax = errno(9);
+            } else if (len == 0) {
+                frame.rax = 0;
+            } else if (number == 0 and !validUserWrite(ptr, len) or number == 1 and !validUserRead(ptr, len)) {
+                frame.rax = errno(14);
+            } else if (number == 0 and fd == 0) {
+                frame.rax = 0; // stdin is an EOF stream until terminal input is connected
+            } else if (number == 1 and fd <= 2) {
+                if ((process.capabilities & Capability.output) == 0) frame.rax = errno(13)
+                else if (len > process.limits.output_bytes -| process.output_used or len > output.len - output_len) frame.rax = errno(28)
+                else {
+                    const source: [*]const u8 = @ptrFromInt(ptr);
+                    frame.rax = appendOutput(source[0..@intCast(len)]);
+                    process.output_used += @intCast(frame.rax);
+                }
+            } else if (number == 0) {
+                if ((process.capabilities & Capability.fs_read) == 0) frame.rax = errno(13)
+                else {
+                    const dest: [*]u8 = @ptrFromInt(ptr);
+                    frame.rax = posix_fs.read(&process.descriptors, fd, dest[0..@intCast(len)]) catch |err| fileError(err);
+                }
+            } else {
+                if ((process.capabilities & Capability.fs_write) == 0) frame.rax = errno(13)
+                else {
+                    const source: [*]const u8 = @ptrFromInt(ptr);
+                    frame.rax = posix_fs.write(&process.descriptors, fd, source[0..@intCast(len)]) catch |err| fileError(err);
+                }
+            }
+        },
+        8 => { // lseek
+            frame.rax = posix_fs.seek(&process.descriptors, frame.rdi, @bitCast(frame.rsi), frame.rdx) catch |err| fileError(err);
+        },
+        82, 83, 84, 87 => { // rename, mkdir, rmdir, unlink
+            if ((process.capabilities & Capability.fs_write) == 0) {
+                frame.rax = errno(13);
+                return @intFromPtr(frame);
+            }
+            var first: [posix_fs.max_path]u8 = undefined;
+            const path = copyPath(frame.rdi, &first) orelse {
+                frame.rax = errno(14);
+                return @intFromPtr(frame);
+            };
+            if (number == 82) {
+                var second: [posix_fs.max_path]u8 = undefined;
+                const destination = copyPath(frame.rsi, &second) orelse {
+                    frame.rax = errno(14);
+                    return @intFromPtr(frame);
+                };
+                posix_fs.rename(path, destination) catch |err| {
+                    frame.rax = fileError(err);
+                    return @intFromPtr(frame);
+                };
+            } else {
+                if (number == 83) posix_fs.mkdir(path) catch |err| {
+                    frame.rax = fileError(err);
+                    return @intFromPtr(frame);
+                } else posix_fs.remove(path, number == 84) catch |err| {
+                    frame.rax = fileError(err);
+                    return @intFromPtr(frame);
+                };
+            }
+            frame.rax = 0;
+        },
+        else => frame.rax = errno(38), // ENOSYS
+    }
+    return @intFromPtr(frame);
+}
+
+pub export fn aether_posix_schedule(frame: *SyscallFrame, fx: [*]u8) callconv(.c) usize {
+    if (batch_count == 0) return 0;
+    const old_slot = current_slot;
+    @memcpy(&processes[old_slot].fx, fx[0..512]);
+    processes[old_slot].fx_ready = true;
+    const result = posixDispatch(frame);
     if (result != 0 and current_slot != old_slot and processes[current_slot].fx_ready)
         @memcpy(fx[0..512], &processes[current_slot].fx);
     return result;

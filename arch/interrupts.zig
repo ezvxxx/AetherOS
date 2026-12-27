@@ -20,6 +20,7 @@ extern fn aether_irq0_stub() callconv(.c) void;
 extern fn aether_irq1_stub() callconv(.c) void;
 extern fn aether_irq12_stub() callconv(.c) void;
 extern fn aether_syscall_stub() callconv(.c) void;
+extern fn aether_posix_stub() callconv(.c) void;
 extern fn aether_unhandled_stub() callconv(.c) void;
 extern fn aether_exception_0_stub() callconv(.c) void;
 extern fn aether_exception_1_stub() callconv(.c) void;
@@ -103,6 +104,7 @@ pub fn init() void {
     setGate(0x21, @intFromPtr(&aether_irq1_stub), selector, 0x8e);
     setGate(0x2c, @intFromPtr(&aether_irq12_stub), selector, 0x8e);
     setGate(0x80, @intFromPtr(&aether_syscall_stub), selector, 0xee); // DPL 3 syscall gate.
+    setGate(0x81, @intFromPtr(&aether_posix_stub), selector, 0xee);
     const idtr = Idtr{ .limit = @sizeOf(@TypeOf(idt)) - 1, .base = @intFromPtr(&idt) };
     asm volatile ("lidt (%[descriptor])" :: [descriptor] "r" (&idtr));
 

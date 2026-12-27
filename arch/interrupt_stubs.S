@@ -138,6 +138,19 @@ aether_syscall_stub:
     fxrstor64 (%rsp)
     jmp aether_user_return
 
+.global aether_posix_stub
+.type aether_posix_stub,@function
+aether_posix_stub:
+    SAVE_REGS
+    movq %rsp, %rdi
+    andq $-16, %rsp
+    subq $528, %rsp
+    fxsave64 (%rsp)
+    movq %rsp, %rsi
+    call aether_posix_schedule
+    fxrstor64 (%rsp)
+    jmp aether_user_return
+
 .global aether_user_return
 .type aether_user_return,@function
 aether_user_return:
