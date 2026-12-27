@@ -138,7 +138,7 @@ fn kernelMain(info: *const boot_protocol.BootInfo) callconv(.c) noreturn {
     desktop.init();
     panic_handler.trace("ui: desktop init done");
     if (system_font.loadFirstInstalled(state.fs_entries[0..state.fs_entry_count])) {
-        panic_handler.trace("font: installed TTF/OTF selected from storage root");
+        panic_handler.trace("font: storage TTF/OTF active (segoeui.ttf preferred)");
     }
     _ = audio.init();
     if (state.usb_controller_count != 0) notifications.show(usb.description());
