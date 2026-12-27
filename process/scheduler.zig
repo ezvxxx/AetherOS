@@ -73,6 +73,10 @@ const Process = struct {
     capabilities: u32 = 0,
     limits: Limits = .{},
     output_used: usize = 0,
+    started_tick: u64 = 0,
+    fx: [512]u8 align(16) = @splat(0),
+    fx_ready: bool = false,
+    preemptions: u64 = 0,
     inbox: [8]Message = @splat(.{}),
     inbox_len: usize = 0,
 };
@@ -104,6 +108,7 @@ pub const Limits = struct {
     pages: usize = max_elf_pages,
     syscalls: u32 = 100_000,
     output_bytes: usize = 512,
+    wall_ticks: u64 = 1000, // PIT ticks, approximately 10 seconds.
 };
 
 pub const Launch = struct {
@@ -126,7 +131,8 @@ pub const Syscall = struct {
 
 /// The syscall return stub restores this kernel continuation when a batch exits.
 pub export var aether_user_kernel_rsp: u64 = 0;
-extern fn aether_enter_user(rip: u64, rsp: u64) callconv(.c) void;
+extern fn aether_enter_user(rip: u64, rsp: u64, fx: [*]const u8) callconv(.c) void;
+extern fn aether_clean_fx(destination: [*]u8) callconv(.c) void;
 
 const user_code_template = [_]u8{
     0xb8, 2, 0, 0, 0, // mov eax, SYS_YIELD
@@ -210,6 +216,8 @@ fn initializeUserFrame(process: *Process, entry: u64, stack_pointer: u64) void {
 /// address space. Dynamic linking, relocations and interpreters are unsupported.
 fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const u8, limits: Limits) bool {
     process.* = .{};
+    aether_clean_fx(&process.fx);
+    process.fx_ready = true;
     process.limits = limits;
     process.pid = pid;
     process.state = .ready;
@@ -342,6 +350,8 @@ fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const 
 
 fn makeProcess(process: *Process, pid: u32, name: []const u8, message: []const u8) bool {
     process.* = .{};
+    aether_clean_fx(&process.fx);
+    process.fx_ready = true;
     process.pid = pid;
     process.ipc_enabled = true;
     process.capabilities = Capability.all;
@@ -494,6 +504,7 @@ fn nextRunnable(after_slot: usize) ?usize {
         } else 0;
         const position = (start_position + step) % batch_count;
         const candidate = batch[position];
+        if (processes[candidate].state == .ready and expired(&processes[candidate])) stopExpired(&processes[candidate]);
         if (processes[candidate].state == .ready or processes[candidate].state == .running) return candidate;
     }
     return null;
@@ -509,10 +520,47 @@ fn switchTo(slot: usize) ?*SyscallFrame {
     return frame;
 }
 
+fn expired(process: *const Process) bool {
+    return system.uptime() -| process.started_tick >= process.limits.wall_ticks;
+}
+
+fn stopExpired(process: *Process) void {
+    process.exit_code = denied;
+    process.state = .exited;
+}
+
+/// Called only with interrupts disabled. Kernel-mode IRQs never switch stacks.
+/// The IRQ stub supplies a complete register frame and aligned FXSAVE area.
+pub fn onTimer(raw_frame: usize, fx: [*]u8) usize {
+    if (batch_count == 0) return raw_frame;
+    const frame: *SyscallFrame = @ptrFromInt(raw_frame);
+    if ((frame.cs & 3) != 3) return raw_frame;
+    const process = &processes[current_slot];
+    process.frame = frame;
+    @memcpy(&process.fx, fx[0..512]);
+    process.fx_ready = true;
+    process.preemptions +%= 1;
+    if (expired(process)) stopExpired(process) else process.state = .ready;
+    if (nextRunnable(current_slot)) |next| {
+        if (switchTo(next)) |next_frame| {
+            const selected = &processes[next];
+            if (selected.fx_ready) @memcpy(fx[0..512], &selected.fx);
+            return @intFromPtr(next_frame);
+        }
+    }
+    if (process.state != .exited) {
+        process.state = .running;
+        return raw_frame;
+    }
+    // Return to the saved kernel continuation through the IRQ stub.
+    vm.switchAddressSpace(kernel_root);
+    return 0;
+}
+
 fn dispatch(frame: *SyscallFrame) usize {
     const process = &processes[current_slot];
     process.frame = frame;
-    if (process.syscall_count >= process.limits.syscalls) {
+    if (expired(process) or process.syscall_count >= process.limits.syscalls) {
         process.exit_code = 0xffffffffffffffff;
         process.state = .exited;
         if (nextRunnable(current_slot)) |next| {
@@ -589,6 +637,17 @@ fn dispatch(frame: *SyscallFrame) usize {
     }
 }
 
+pub export fn aether_syscall_schedule(frame: *SyscallFrame, fx: [*]u8) callconv(.c) usize {
+    if (batch_count == 0) return 0;
+    const old_slot = current_slot;
+    @memcpy(&processes[old_slot].fx, fx[0..512]);
+    processes[old_slot].fx_ready = true;
+    const result = dispatch(frame);
+    if (result != 0 and current_slot != old_slot and processes[current_slot].fx_ready)
+        @memcpy(fx[0..512], &processes[current_slot].fx);
+    return result;
+}
+
 pub export fn aether_syscall_dispatch(frame: *SyscallFrame) callconv(.c) usize {
     return dispatch(frame);
 }
@@ -652,13 +711,15 @@ pub fn runDemo() ?[]const u8 {
         return null;
     }
 
+    for (batch[0..batch_count]) |slot| processes[slot].started_tick = system.uptime();
     const first = batch[0];
     const initial_frame = processes[first].frame orelse return null;
+    for (batch[0..batch_count]) |slot| processes[slot].started_tick = system.uptime();
     current_slot = first;
     processes[first].state = .running;
     vm.switchAddressSpace(processes[first].root);
     gdt.setKernelStack(stackTop(&processes[first]));
-    aether_enter_user(initial_frame.rip, initial_frame.rsp);
+    aether_enter_user(initial_frame.rip, initial_frame.rsp, &processes[first].fx);
 
     vm.switchAddressSpace(kernel_root);
     for (batch[0..batch_count]) |slot| cleanupProcess(&processes[slot]);
@@ -687,7 +748,7 @@ pub fn runElfBatch(launches: []const Launch) []const u8 {
     for (launches) |launch| {
         if (launch.capabilities & ~Capability.all != 0 or launch.limits.pages < 2 or
             launch.limits.pages > max_elf_pages or launch.limits.syscalls == 0 or
-            launch.limits.output_bytes > output.len) return "Invalid capabilities or resource limits";
+            launch.limits.output_bytes > output.len or launch.limits.wall_ticks == 0) return "Invalid capabilities or resource limits";
     }
     output_len = 0;
     kernel_root = vm.currentRoot();
@@ -711,11 +772,12 @@ pub fn runElfBatch(launches: []const Launch) []const u8 {
     }
     const first = batch[0];
     const frame = processes[first].frame orelse return "ELF process has no entry frame";
+    for (batch[0..batch_count]) |slot| processes[slot].started_tick = system.uptime();
     current_slot = first;
     processes[first].state = .running;
     vm.switchAddressSpace(processes[first].root);
     gdt.setKernelStack(stackTop(&processes[first]));
-    aether_enter_user(frame.rip, frame.rsp);
+    aether_enter_user(frame.rip, frame.rsp, &processes[first].fx);
     if (output_len == 0) return "ELF batch exited (no output)";
     return output[0..output_len];
 }

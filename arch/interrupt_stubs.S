@@ -53,7 +53,19 @@
     iretq
 .endm
 
-IRQ_STUB aether_irq0_stub, aether_irq_timer
+ .global aether_irq0_stub
+.type aether_irq0_stub,@function
+aether_irq0_stub:
+    SAVE_REGS
+    movq %rsp, %rdi
+    andq $-16, %rsp
+    subq $528, %rsp
+    fxsave64 (%rsp)
+    movq %rsp, %rsi
+    call aether_timer_schedule
+    fxrstor64 (%rsp)
+    jmp aether_user_return
+
 IRQ_STUB aether_irq1_stub, aether_irq_keyboard
 IRQ_STUB aether_irq12_stub, aether_irq_mouse
 
@@ -84,6 +96,7 @@ aether_enter_user:
     pushq %r14
     pushq %r15
     movq %rsp, aether_user_kernel_rsp(%rip)
+    fxrstor64 (%rdx)
     pushq $0x1b
     pushq %rsi
     pushfq
@@ -102,8 +115,11 @@ aether_syscall_stub:
     SAVE_REGS
     movq %rsp, %rdi
     andq $-16, %rsp
-    subq $16, %rsp
-    call aether_syscall_dispatch
+    subq $528, %rsp
+    fxsave64 (%rsp)
+    movq %rsp, %rsi
+    call aether_syscall_schedule
+    fxrstor64 (%rsp)
     jmp aether_user_return
 
 .global aether_user_return
@@ -225,3 +241,36 @@ aether_unhandled_stub:
 1:
     hlt
     jmp 1b
+
+.global aether_clean_fx
+.type aether_clean_fx,@function
+aether_clean_fx:
+    subq $520, %rsp
+    fxsave64 (%rsp)
+    fninit
+    ldmxcsr aether_default_mxcsr(%rip)
+    pxor %xmm0, %xmm0
+    pxor %xmm1, %xmm1
+    pxor %xmm2, %xmm2
+    pxor %xmm3, %xmm3
+    pxor %xmm4, %xmm4
+    pxor %xmm5, %xmm5
+    pxor %xmm6, %xmm6
+    pxor %xmm7, %xmm7
+    pxor %xmm8, %xmm8
+    pxor %xmm9, %xmm9
+    pxor %xmm10, %xmm10
+    pxor %xmm11, %xmm11
+    pxor %xmm12, %xmm12
+    pxor %xmm13, %xmm13
+    pxor %xmm14, %xmm14
+    pxor %xmm15, %xmm15
+    fxsave64 (%rdi)
+    fxrstor64 (%rsp)
+    addq $520, %rsp
+    ret
+.section .rodata
+.align 4
+aether_default_mxcsr:
+    .long 0x1f80
+.text

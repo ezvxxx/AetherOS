@@ -114,6 +114,13 @@ pub fn init() void {
     asm volatile ("sti");
 }
 
+const scheduler = @import("../process/scheduler.zig");
+
+pub export fn aether_timer_schedule(frame: usize, fx: [*]u8) callconv(.c) usize {
+    aether_irq_timer();
+    return scheduler.onTimer(frame, fx);
+}
+
 pub export fn aether_irq_timer() callconv(.c) void {
     s.advanceUptime();
     brand.timerTick();

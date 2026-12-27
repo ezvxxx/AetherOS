@@ -19,4 +19,6 @@ Capabilities cover output, cooperative yield, identity, clock and IPC. Unknown s
 
 Limits bound ELF mapped pages including the stack, syscall count, and per-process output bytes. Invalid launch policies are rejected. A process that exhausts its syscall budget is stopped. Output also shares the global 512-byte capture buffer.
 
-The scheduler remains cooperative. A process that never makes a syscall can monopolize the CPU. Preemption, time limits, dynamic linking, service discovery and broader filesystem/network capabilities remain future work. This is not a hardened Chromium sandbox.
+The boot CPU PIT preempts ring-3 processes on each approximately 10 ms tick. The wall_ticks limit measures elapsed ticks from batch launch and includes time spent waiting. Expiration stops a process on the next timer interrupt or syscall. Kernel-mode work is not preempted. FXSAVE/FXRSTOR preserves x87 and SSE state across timer and syscall switches. AVX/XSAVE context management is not implemented.
+
+Separate address spaces and W^X mappings provide basic isolation. This is not a hardened Chromium sandbox. SMP process scheduling, dynamic linking, service discovery, comprehensive hardware isolation and security auditing remain outstanding.
