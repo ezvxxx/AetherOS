@@ -1,7 +1,8 @@
 //! Bounded CSS cascade for graphical HTML layout, typography, boxes and media.
 const std = @import("std");
+const html = @import("html.zig");
 
-const max_rules = 96;
+const max_rules = 512;
 const selector_capacity = 96;
 
 pub const Patch = struct {
@@ -19,6 +20,7 @@ pub const Patch = struct {
     max_width: ?u16 = null,
     margin_auto: ?bool = null,
     font_scale: ?u8 = null,
+    font_pixels: ?u8 = null,
     relative_font_percent: ?u8 = null,
     opacity: ?u8 = null,
     width: ?u16 = null,
@@ -130,10 +132,42 @@ fn cascadeAdvanced(comptime T: type, target: *T, value: ?T, specificity: u16, be
     }
 }
 
+/// Element context for selector matching. `ancestors` runs outermost to
+/// nearest parent; `prev` is the previous element sibling when known.
+pub const Ancestor = struct {
+    tag: []const u8 = "",
+    id: []const u8 = "",
+    classes: []const u8 = "",
+    attrs: []const u8 = "",
+    is_root: bool = false,
+};
+
+pub const MatchContext = struct {
+    tag: []const u8 = "",
+    id: []const u8 = "",
+    classes: []const u8 = "",
+    attrs: []const u8 = "",
+    child_index: usize = 1,
+    type_index: usize = 1,
+    sibling_count: usize = 1,
+    prev: ?Ancestor = null,
+    ancestors: []const Ancestor = &.{},
+    is_root: bool = false,
+};
+
+pub const max_vars = 64;
+pub const Var = struct {
+    name: [32]u8 = @splat(0),
+    name_len: u8 = 0,
+    value: [128]u8 = @splat(0),
+    value_len: u8 = 0,
+};
+
 const Rule = struct {
     selector: [selector_capacity]u8 = @splat(0),
     selector_len: u8 = 0,
     specificity: u16 = 0,
+    max_width: u16 = 0,
     patch: Patch = .{},
 };
 
@@ -188,22 +222,81 @@ pub const Sheet = struct {
     dark: bool = false,
     rules: [max_rules]Rule = @splat(.{}),
     count: usize = 0,
+    vars: [max_vars]Var = @splat(.{}),
+    var_count: usize = 0,
 
-    pub fn parse(self: *Sheet, source: []const u8, viewport_height: u16) void {
+    fn setVar(self: *Sheet, name: []const u8, value: []const u8) void {
+        if (name.len < 3 or name.len > 32 or value.len == 0 or value.len > 128) return;
+        for (self.vars[0..self.var_count]) |*variable| {
+            if (variable.name_len == name.len and std.mem.eql(u8, variable.name[0..name.len], name)) {
+                variable.value_len = @intCast(value.len);
+                @memcpy(variable.value[0..value.len], value);
+                return;
+            }
+        }
+        if (self.var_count >= max_vars) return;
+        var variable = Var{};
+        variable.name_len = @intCast(name.len);
+        @memcpy(variable.name[0..name.len], name);
+        variable.value_len = @intCast(value.len);
+        @memcpy(variable.value[0..value.len], value);
+        self.vars[self.var_count] = variable;
+        self.var_count += 1;
+    }
+
+    fn getVar(self: *const Sheet, name: []const u8) ?[]const u8 {
+        for (self.vars[0..self.var_count]) |variable| {
+            if (variable.name_len == name.len and std.mem.eql(u8, variable.name[0..name.len], name)) {
+                return variable.value[0..variable.value_len];
+            }
+        }
+        return null;
+    }
+
+    pub fn parse(self: *Sheet, source: []const u8, viewport_width: u16, viewport_height: u16) void {
+        // Pass one collects custom properties so var() substitution in pass
+        // two sees the final values regardless of block order or theme scope.
+        self.parseBlock(source, viewport_width, viewport_height, 0, true);
+        self.parseBlock(source, viewport_width, viewport_height, 0, false);
+    }
+
+    fn parseBlock(self: *Sheet, source: []const u8, viewport_width: u16, viewport_height: u16, media_max_width: u16, collect_only: bool) void {
         var cursor: usize = 0;
         while (cursor < source.len and self.count < self.rules.len) {
             skipSpaceAndComments(source, &cursor);
             if (cursor >= source.len) break;
             const open = std.mem.indexOfScalarPos(u8, source, cursor, '{') orelse break;
-            const close = std.mem.indexOfScalarPos(u8, source, open + 1, '}') orelse break;
             const selectors = std.mem.trim(u8, source[cursor..open], " \t\r\n");
-            const patch = parseDeclarations(source[open + 1 .. close], viewport_height, self.dark);
+            if (std.mem.startsWith(u8, selectors, "@media")) {
+                const close = matchBrace(source, open) orelse break;
+                const condition = selectors["@media".len..];
+                const applies = mediaApplies(condition, viewport_width);
+                if (applies) |max_width| {
+                    self.parseBlock(source[open + 1 .. close], viewport_width, viewport_height, max_width, collect_only);
+                }
+                cursor = close + 1;
+                continue;
+            }
+            if (selectors.len != 0 and selectors[0] == '@') {
+                // Other at-rules (@font-face, @keyframes, ...) are skipped whole.
+                const close = matchBrace(source, open) orelse break;
+                cursor = close + 1;
+                continue;
+            }
+            const close = std.mem.indexOfScalarPos(u8, source, open + 1, '}') orelse break;
+            const declarations = source[open + 1 .. close];
+            if (collect_only) {
+                collectVars(self, selectors, declarations);
+                cursor = close + 1;
+                continue;
+            }
+            const patch = parseDeclarations(declarations, viewport_width, viewport_height, self.dark, self);
             var selector_start: usize = 0;
             while (selector_start < selectors.len and self.count < self.rules.len) {
                 const comma = std.mem.indexOfScalarPos(u8, selectors, selector_start, ',') orelse selectors.len;
                 const selector = std.mem.trim(u8, selectors[selector_start..comma], " \t\r\n");
-                if (selector.len != 0 and selector.len <= selector_capacity and !std.mem.startsWith(u8, selector, "@")) {
-                    var rule = Rule{ .patch = patch };
+                if (selector.len != 0 and selector.len <= selector_capacity) {
+                    var rule = Rule{ .patch = patch, .max_width = media_max_width };
                     @memcpy(rule.selector[0..selector.len], selector);
                     rule.selector_len = @intCast(selector.len);
                     rule.specificity = selectorSpecificity(selector);
@@ -216,7 +309,7 @@ pub const Sheet = struct {
         }
     }
 
-    pub fn compute(self: *const Sheet, parent: Computed, tag: []const u8, id: []const u8, classes: []const u8, previous_tag: []const u8, inline_style: []const u8, viewport_height: u16) Computed {
+    pub fn compute(self: *const Sheet, parent: Computed, ctx: *const MatchContext, inline_style: []const u8, viewport_width: u16, viewport_height: u16) Computed {
         var result = Computed{
             .color = parent.color,
             .container_background = parent.container_background,
@@ -236,7 +329,7 @@ pub const Sheet = struct {
             .italic = parent.italic,
             .margin = .{},
         };
-        applyUaDefaults(tag, &result, self.dark);
+        applyUaDefaults(ctx.tag, &result, self.dark);
         var advanced_scores = AdvancedScores{};
         var color_score: u16 = 0;
         var background_score: u16 = 0;
@@ -264,6 +357,8 @@ pub const Sheet = struct {
         var has_margin_auto = false;
         var font_scale_score: u16 = 0;
         var has_font_scale = false;
+        var font_pixels_score: u16 = 0;
+        var has_font_pixels = false;
         var width_score: u16 = 0;
         var height_score: u16 = 0;
         var border_score: u16 = 0;
@@ -276,8 +371,9 @@ pub const Sheet = struct {
         var has_background_image = false;
 
         for (self.rules[0..self.count]) |rule| {
+            if (rule.max_width != 0 and viewport_width > rule.max_width) continue;
             const selector = rule.selector[0..rule.selector_len];
-            if (!matchesElement(selector, tag, id, classes, previous_tag)) continue;
+            if (!matchesSelector(selector, ctx)) continue;
             const score = rule.specificity;
             if (rule.patch.color) |value| if (!has_color or score >= color_score) {
                 result.color = value;
@@ -344,6 +440,12 @@ pub const Sheet = struct {
                 result.font_pixels = 0;
                 font_scale_score = score;
                 has_font_scale = true;
+            };
+            if (rule.patch.font_pixels) |value| if (!has_font_pixels or score >= font_pixels_score) {
+                result.font_pixels = value;
+                result.font_scale = 1;
+                font_pixels_score = score;
+                has_font_pixels = true;
             };
             if (rule.patch.width) |value| if (!has_width or score >= width_score) {
                 result.width = value;
@@ -415,7 +517,7 @@ pub const Sheet = struct {
             cascadeAdvanced(u8, &result.border_top_width, rule.patch.border_top_width, score, &advanced_scores.border_top_width);
         }
 
-        const inline_patch = parseDeclarations(inline_style, viewport_height, self.dark);
+        const inline_patch = parseDeclarations(inline_style, viewport_width, viewport_height, self.dark, self);
         if (inline_patch.color) |value| result.color = value;
         if (inline_patch.background) |value| result.background = value;
         if (inline_patch.bold) |value| result.bold = value;
@@ -432,6 +534,10 @@ pub const Sheet = struct {
         if (inline_patch.font_scale) |value| {
             result.font_scale = value;
             result.font_pixels = 0;
+        }
+        if (inline_patch.font_pixels) |value| {
+            result.font_pixels = value;
+            result.font_scale = 1;
         }
         if (inline_patch.relative_font_percent) |percent| {
             result.font_pixels = relativeFontPixels(parent, percent);
@@ -481,15 +587,22 @@ fn parseOpacity(value: []const u8) ?u8 {
     return @intFromFloat(@min(1, @max(0, number)) * 255 + 0.5);
 }
 
-fn parseDeclarations(input: []const u8, viewport_height: u16, dark: bool) Patch {
+fn parseDeclarations(input: []const u8, viewport_width: u16, viewport_height: u16, dark: bool, sheet: *const Sheet) Patch {
+    eval_viewport_width = viewport_width;
+    eval_viewport_height = viewport_height;
     var result = Patch{};
+    var current_font_px: f32 = 16;
     var cursor: usize = 0;
     while (cursor < input.len) {
         const end = std.mem.indexOfScalarPos(u8, input, cursor, ';') orelse input.len;
         const declaration = std.mem.trim(u8, input[cursor..end], " \t\r\n");
         if (std.mem.indexOfScalar(u8, declaration, ':')) |colon| {
             const name = std.mem.trim(u8, declaration[0..colon], " \t\r\n");
-            const value = std.mem.trim(u8, declaration[colon + 1 ..], " \t\r\n");
+            var substituted: [1024]u8 = undefined;
+            const value = if (std.mem.indexOf(u8, declaration[colon + 1 ..], "var(") != null)
+                substituteVars(sheet, std.mem.trim(u8, declaration[colon + 1 ..], " \t\r\n"), &substituted)
+            else
+                std.mem.trim(u8, declaration[colon + 1 ..], " \t\r\n");
             if (std.ascii.eqlIgnoreCase(name, "color")) {
                 result.color = parseColor(value, dark) orelse result.color;
             } else if (std.ascii.eqlIgnoreCase(name, "background-color") or std.ascii.eqlIgnoreCase(name, "background")) {
@@ -563,21 +676,39 @@ fn parseDeclarations(input: []const u8, viewport_height: u16, dark: bool) Patch 
             } else if (std.ascii.eqlIgnoreCase(name, "text-align-last")) {
                 result.text_align = if (std.ascii.eqlIgnoreCase(value, "center")) .center else if (std.ascii.eqlIgnoreCase(value, "right")) .right else if (std.ascii.eqlIgnoreCase(value, "left")) .left else result.text_align;
             } else if (std.ascii.eqlIgnoreCase(name, "line-height")) {
-                result.line_height = parseLineHeight(value) orelse result.line_height;
+                result.line_height = parseLineHeightPx(value, current_font_px) orelse result.line_height;
             } else if (std.ascii.eqlIgnoreCase(name, "font")) {
-                const size_end = std.mem.indexOfAny(u8, value, "/ \t\r\n") orelse value.len;
-                result.font_scale = parseFontScale(value[0..size_end]) orelse result.font_scale;
-                if (std.mem.indexOfScalar(u8, value, '/')) |slash| result.line_height = parseLineHeight(value[slash + 1 ..]) orelse result.line_height;
+                var tokens = std.mem.tokenizeAny(u8, value, " \t\r\n");
+                while (tokens.next()) |token| {
+                    if (std.mem.indexOfScalar(u8, token, '/')) |slash| {
+                        if (parseFontPixels(token[0..slash])) |pixels| {
+                            result.font_pixels = pixels;
+                            result.font_scale = 1;
+                            result.relative_font_percent = null;
+                            current_font_px = @floatFromInt(pixels);
+                        }
+                        if (parseLineHeightPx(token[slash + 1 ..], current_font_px)) |line_height| result.line_height = line_height;
+                        break;
+                    }
+                    if (parseFontPixels(token)) |pixels| {
+                        result.font_pixels = pixels;
+                        result.font_scale = 1;
+                        result.relative_font_percent = null;
+                        current_font_px = @floatFromInt(pixels);
+                    }
+                }
             } else if (std.ascii.eqlIgnoreCase(name, "font-size")) {
-                if (std.ascii.endsWithIgnoreCase(value, "em") and !std.ascii.endsWithIgnoreCase(value, "rem")) {
+                if (std.ascii.endsWithIgnoreCase(value, "em") and !std.ascii.endsWithIgnoreCase(value, "rem") and std.mem.indexOf(u8, value, "(") == null) {
                     const number = std.fmt.parseFloat(f64, value[0 .. value.len - 2]) catch 0;
                     if (std.math.isFinite(number) and number > 0) {
                         result.relative_font_percent = @intFromFloat(@min(255, number * 100 + 0.5));
                         result.font_scale = null;
                     }
-                } else if (parseFontScale(value)) |scale| {
-                    result.font_scale = scale;
+                } else if (parseFontPixels(value)) |pixels| {
+                    result.font_pixels = pixels;
+                    result.font_scale = 1;
                     result.relative_font_percent = null;
+                    current_font_px = @floatFromInt(pixels);
                 }
             } else if (std.ascii.eqlIgnoreCase(name, "opacity")) {
                 result.opacity = parseOpacity(value) orelse result.opacity;
@@ -696,37 +827,182 @@ fn parseDeclarations(input: []const u8, viewport_height: u16, dark: bool) Patch 
     return result;
 }
 
-fn parseLength(raw: []const u8, viewport_height: u16) ?u16 {
+var eval_viewport_width: u16 = 0;
+var eval_viewport_height: u16 = 0;
+
+fn splitTopLevelCommas(inner: []const u8, args: [][]const u8) usize {
+    var count: usize = 0;
+    var depth: i32 = 0;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < inner.len and count < args.len) : (i += 1) {
+        const ch = inner[i];
+        if (ch == '(') {
+            depth += 1;
+        } else if (ch == ')') {
+            depth -= 1;
+        } else if (ch == ',' and depth == 0) {
+            args[count] = std.mem.trim(u8, inner[start..i], " \t\r\n");
+            count += 1;
+            start = i + 1;
+        }
+    }
+    if (count < args.len) {
+        args[count] = std.mem.trim(u8, inner[start..], " \t\r\n");
+        count += 1;
+    }
+    return count;
+}
+
+fn evalCalc(inner: []const u8) ?f32 {
+    var result: ?f32 = null;
+    var op: u8 = '+';
+    var i: usize = 0;
+    while (i < inner.len) {
+        while (i < inner.len and isSpace(inner[i])) : (i += 1) {}
+        if (i >= inner.len) break;
+        if (inner[i] == '+' or inner[i] == '-') {
+            op = inner[i];
+            i += 1;
+            continue;
+        }
+        const start = i;
+        var depth: i32 = 0;
+        while (i < inner.len) : (i += 1) {
+            const ch = inner[i];
+            if (ch == '(') {
+                depth += 1;
+            } else if (ch == ')') {
+                depth -= 1;
+            } else if (depth == 0 and (isSpace(ch) or ch == '+' or ch == '-')) break;
+        }
+        if (i == start) return null;
+        const value = evalLengthValue(inner[start..i]) orelse return null;
+        if (result) |current| {
+            result = if (op == '-') current - value else current + value;
+        } else {
+            result = if (op == '-') -value else value;
+        }
+    }
+    return result;
+}
+
+/// Evaluates a CSS length expression (px/rem/em/vh/vw/%, clamp/min/max/calc)
+/// to pixels. Percentages resolve against the viewport width as an
+/// approximation of the containing block width.
+fn evalLengthValue(raw: []const u8) ?f32 {
     const value = std.mem.trim(u8, raw, " \t\r\n");
-    if (value.len == 0 or std.ascii.eqlIgnoreCase(value, "auto")) return null;
+    if (value.len == 0) return null;
+    if (value[value.len - 1] == ')') {
+        if (std.mem.startsWith(u8, value, "clamp(")) {
+            var args: [3][]const u8 = undefined;
+            if (splitTopLevelCommas(value[6 .. value.len - 1], &args) != 3) return null;
+            const min_value = evalLengthValue(args[0]) orelse return null;
+            const preferred = evalLengthValue(args[1]) orelse return null;
+            const max_value = evalLengthValue(args[2]) orelse return null;
+            return @min(max_value, @max(min_value, preferred));
+        }
+        if (std.mem.startsWith(u8, value, "min(") or std.mem.startsWith(u8, value, "max(")) {
+            const is_min = value[1] == 'i';
+            var args: [8][]const u8 = undefined;
+            const count = splitTopLevelCommas(value[4 .. value.len - 1], &args);
+            if (count == 0) return null;
+            var result = evalLengthValue(args[0]) orelse return null;
+            for (args[1..count]) |arg| {
+                const next = evalLengthValue(arg) orelse return null;
+                result = if (is_min) @min(result, next) else @max(result, next);
+            }
+            return result;
+        }
+        if (std.mem.startsWith(u8, value, "calc(")) return evalCalc(value[5 .. value.len - 1]);
+        return null;
+    }
     var end = value.len;
-    var multiplier: u16 = 1;
-    if (std.ascii.endsWithIgnoreCase(value, "px")) end -= 2 else if (std.ascii.endsWithIgnoreCase(value, "rem") or std.ascii.endsWithIgnoreCase(value, "em")) {
-        end -= if (std.ascii.endsWithIgnoreCase(value, "rem")) @as(usize, 3) else 2;
+    var multiplier: f32 = 1;
+    if (std.ascii.endsWithIgnoreCase(value, "px")) {
+        end -= 2;
+    } else if (std.ascii.endsWithIgnoreCase(value, "rem") or std.ascii.endsWithIgnoreCase(value, "em")) {
+        end -= if (std.ascii.endsWithIgnoreCase(value, "rem")) 3 else 2;
         multiplier = 16;
+    } else if (std.ascii.endsWithIgnoreCase(value, "vw")) {
+        end -= 2;
+        multiplier = @as(f32, @floatFromInt(eval_viewport_width)) / 100;
     } else if (std.ascii.endsWithIgnoreCase(value, "vh")) {
         end -= 2;
-        const percent = std.fmt.parseInt(u16, value[0..end], 10) catch return null;
-        return @intCast(@min(4096, (@as(u32, percent) * viewport_height) / 100));
+        multiplier = @as(f32, @floatFromInt(eval_viewport_height)) / 100;
     } else if (std.ascii.endsWithIgnoreCase(value, "pt")) {
         end -= 2;
-        multiplier = 1;
+    } else if (std.mem.endsWith(u8, value, "%")) {
+        end -= 1;
+        multiplier = @as(f32, @floatFromInt(eval_viewport_width)) / 100;
     }
-    if (std.mem.indexOfScalar(u8, value[0..end], '.') != null) {
-        const decimal = std.fmt.parseFloat(f64, value[0..end]) catch return null;
-        if (!std.math.isFinite(decimal) or decimal < 0) return null;
-        return @intFromFloat(@min(4096, @round(decimal * @as(f64, @floatFromInt(multiplier)))));
+    const number = std.fmt.parseFloat(f32, value[0..end]) catch return null;
+    if (!std.math.isFinite(number)) return null;
+    return number * multiplier;
+}
+
+fn parseLength(raw: []const u8, viewport_height: u16) ?u16 {
+    eval_viewport_height = viewport_height;
+    const value = evalLengthValue(raw) orelse return null;
+    if (value < 0) return null;
+    return @intFromFloat(@min(4096, @round(value)));
+}
+
+fn parseFontPixels(raw: []const u8) ?u8 {
+    const value = evalLengthValue(raw) orelse return null;
+    if (value <= 0) return null;
+    return @intFromFloat(@min(255, @round(value)));
+}
+
+fn parseLineHeightPx(raw: []const u8, font_px: f32) ?u8 {
+    const value = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(value, "normal")) return 16;
+    if (std.mem.indexOf(u8, value, "px") != null or std.mem.indexOf(u8, value, "(") != null) {
+        const px = evalLengthValue(value) orelse return null;
+        return @intFromFloat(@min(255, @max(6, @round(px))));
     }
-    const number = std.fmt.parseInt(u16, value[0..end], 10) catch return null;
-    if (number >= 4096 or number > 4096 / multiplier) return 4096;
-    return @intCast(number * multiplier);
+    const ratio = std.fmt.parseFloat(f32, value) catch return null;
+    if (!std.math.isFinite(ratio) or ratio <= 0) return null;
+    return @intFromFloat(@min(255, @max(6, @round(ratio * font_px))));
+}
+
+fn substituteVars(sheet: *const Sheet, value: []const u8, buffer: []u8) []const u8 {
+    var out_len: usize = 0;
+    var i: usize = 0;
+    while (i < value.len) {
+        if (i + 4 <= value.len and std.mem.eql(u8, value[i..][0..4], "var(")) {
+            const close = matchParen(value, i + 3) orelse break;
+            const inner = value[i + 4 .. close];
+            var name = inner;
+            var fallback: []const u8 = "";
+            if (std.mem.indexOfScalar(u8, inner, ',')) |comma| {
+                name = inner[0..comma];
+                fallback = inner[comma + 1 ..];
+            }
+            name = std.mem.trim(u8, name, " \t\r\n");
+            const replacement = sheet.getVar(name) orelse fallback;
+            if (replacement.len != 0 and out_len + replacement.len <= buffer.len) {
+                @memcpy(buffer[out_len..][0..replacement.len], replacement);
+                out_len += replacement.len;
+            }
+            i = close + 1;
+            continue;
+        }
+        if (out_len < buffer.len) {
+            buffer[out_len] = value[i];
+            out_len += 1;
+        }
+        i += 1;
+    }
+    return buffer[0..out_len];
 }
 
 fn parseSpacing(raw: []const u8) ?i8 {
     var value = std.mem.trim(u8, raw, " \t\r\n");
     if (std.ascii.endsWithIgnoreCase(value, "px")) value = value[0 .. value.len - 2];
-    const parsed = std.fmt.parseInt(i16, value, 10) catch return null;
-    return @intCast(@max(-8, @min(32, parsed)));
+    const parsed = std.fmt.parseFloat(f32, value) catch return null;
+    if (!std.math.isFinite(parsed)) return null;
+    return @intFromFloat(@max(-8, @min(32, @round(parsed))));
 }
 
 fn containsIgnoreCase(value: []const u8, needle: []const u8) bool {
@@ -840,41 +1116,240 @@ fn selectorSpecificity(selector: []const u8) u16 {
     return score;
 }
 
-fn matchesElement(selector: []const u8, tag: []const u8, id: []const u8, classes: []const u8, previous_tag: []const u8) bool {
-    if (std.mem.indexOfScalar(u8, selector, '+')) |plus| {
-        const earlier = std.mem.trim(u8, selector[0..plus], " \t\r\n");
-        return earlier.len != 0 and std.ascii.eqlIgnoreCase(earlier, previous_tag) and matches(selector[plus + 1 ..], tag, id, classes);
+const SelectorPart = struct {
+    compound: []const u8,
+    combinator: u8, // before this compound: 0 none, ' ' descendant, '>' child, '+' adjacent
+};
+
+fn matchBrace(source: []const u8, open: usize) ?usize {
+    var depth: usize = 0;
+    var i = open;
+    while (i < source.len) : (i += 1) {
+        if (source[i] == '{') {
+            depth += 1;
+        } else if (source[i] == '}') {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
     }
-    return matches(selector, tag, id, classes);
+    return null;
 }
 
-fn matches(selector: []const u8, tag: []const u8, id: []const u8, classes: []const u8) bool {
-    const trimmed = std.mem.trim(u8, selector, " \t\r\n");
-    if (std.mem.indexOfAny(u8, trimmed, " >+~:[")) |complex| {
-        if (complex != 0) return false;
+fn matchParen(text: []const u8, open: usize) ?usize {
+    var depth: i32 = 0;
+    var i = open;
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '(') {
+            depth += 1;
+        } else if (text[i] == ')') {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
     }
+    return null;
+}
+
+/// Evaluates a (max-width: Xpx) media condition against the viewport.
+/// Returns the condition's max width when it applies, null otherwise.
+fn mediaApplies(condition: []const u8, viewport_width: u16) ?u16 {
+    const trimmed = std.mem.trim(u8, condition, " \t\r\n");
+    if (!std.mem.startsWith(u8, trimmed, "(")) return null;
+    const close = std.mem.indexOfScalar(u8, trimmed, ')') orelse return null;
+    const inner = std.mem.trim(u8, trimmed[1..close], " \t\r\n");
+    const colon = std.mem.indexOfScalar(u8, inner, ':') orelse return null;
+    const name = std.mem.trim(u8, inner[0..colon], " \t\r\n");
+    const value = std.mem.trim(u8, inner[colon + 1 ..], " \t\r\n");
+    if (!std.ascii.eqlIgnoreCase(name, "max-width")) return null;
+    const max_width = parseLength(value, viewport_width) orelse return null;
+    if (viewport_width > max_width) return null;
+    return max_width;
+}
+
+fn collectVars(sheet: *Sheet, selectors: []const u8, declarations: []const u8) void {
+    // Theme-scoped variable blocks only apply in their matching color scheme.
+    const dark_block = std.mem.indexOf(u8, selectors, "data-theme=\"dark\"") != null or std.mem.indexOf(u8, selectors, "data-theme='dark'") != null;
+    const light_block = std.mem.indexOf(u8, selectors, "data-theme=\"light\"") != null or std.mem.indexOf(u8, selectors, "data-theme='light'") != null;
+    if (dark_block and !sheet.dark) return;
+    if (light_block and sheet.dark) return;
+    var cursor: usize = 0;
+    while (cursor < declarations.len) {
+        const end = std.mem.indexOfScalarPos(u8, declarations, cursor, ';') orelse declarations.len;
+        const declaration = std.mem.trim(u8, declarations[cursor..end], " \t\r\n");
+        if (std.mem.indexOfScalar(u8, declaration, ':')) |colon| {
+            const name = std.mem.trim(u8, declaration[0..colon], " \t\r\n");
+            if (name.len >= 3 and name[0] == '-' and name[1] == '-') {
+                sheet.setVar(name, std.mem.trim(u8, declaration[colon + 1 ..], " \t\r\n"));
+            }
+        }
+        cursor = if (end < declarations.len) end + 1 else declarations.len;
+    }
+}
+
+fn parseSelectorParts(selector: []const u8, parts: *[8]SelectorPart) usize {
+    var count: usize = 0;
     var i: usize = 0;
-    if (trimmed.len == 0) return false;
-    if (trimmed[0] == '*') {
-        i = 1;
-    } else if (std.ascii.isAlphabetic(trimmed[0])) {
+    var pending: u8 = 0;
+    while (i < selector.len and count < parts.len) {
+        var saw_space = false;
+        while (i < selector.len and isSpace(selector[i])) : (i += 1) saw_space = true;
+        if (i >= selector.len) break;
+        if (selector[i] == '>' or selector[i] == '+' or selector[i] == '~') {
+            pending = selector[i];
+            i += 1;
+            continue;
+        }
+        if (saw_space and pending == 0 and count != 0) pending = ' ';
         const start = i;
-        while (i < trimmed.len and (std.ascii.isAlphanumeric(trimmed[i]) or trimmed[i] == '-')) : (i += 1) {}
-        if (!std.ascii.eqlIgnoreCase(trimmed[start..i], tag)) return false;
+        var depth: i32 = 0;
+        while (i < selector.len) : (i += 1) {
+            const ch = selector[i];
+            if (ch == '(' or ch == '[') {
+                depth += 1;
+            } else if (ch == ')' or ch == ']') {
+                depth -= 1;
+            } else if (depth == 0 and (isSpace(ch) or ch == '>' or ch == '+' or ch == '~')) break;
+        }
+        if (i == start) break;
+        parts[count] = .{ .compound = selector[start..i], .combinator = if (count == 0) 0 else pending };
+        count += 1;
+        pending = 0;
     }
-    while (i < trimmed.len) {
-        const marker = trimmed[i];
-        if (marker != '.' and marker != '#') return false;
-        i += 1;
+    return count;
+}
+
+fn matchNth(expression: []const u8, index: usize) bool {
+    const expr = std.mem.trim(u8, expression, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(expr, "odd")) return index % 2 == 1;
+    if (std.ascii.eqlIgnoreCase(expr, "even")) return index % 2 == 0;
+    if (std.fmt.parseInt(usize, expr, 10)) |value| {
+        return index == value;
+    } else |_| {}
+    const n_pos = std.mem.indexOfAny(u8, expr, "nN") orelse return false;
+    const a_part = expr[0..n_pos];
+    const a: i32 = if (a_part.len == 0 or std.mem.eql(u8, a_part, "+"))
+        1
+    else if (std.mem.eql(u8, a_part, "-"))
+        -1
+    else
+        std.fmt.parseInt(i32, a_part, 10) catch return false;
+    var b: i32 = 0;
+    const rest = expr[n_pos + 1 ..];
+    if (rest.len != 0) {
+        if (rest[0] != '+' and rest[0] != '-') return false;
+        b = std.fmt.parseInt(i32, rest, 10) catch return false;
+    }
+    const idx: i32 = @intCast(index);
+    if (a == 0) return idx == b;
+    const diff = idx - b;
+    if (a > 0) return diff >= 0 and @rem(diff, a) == 0;
+    return diff <= 0 and @rem(diff, -a) == 0;
+}
+
+fn matchCompound(compound: []const u8, ctx: *const MatchContext) bool {
+    if (compound.len == 0) return false;
+    var i: usize = 0;
+    if (compound[0] == '*') {
+        i = 1;
+    } else if (std.ascii.isAlphabetic(compound[0])) {
         const start = i;
-        while (i < trimmed.len and (std.ascii.isAlphanumeric(trimmed[i]) or trimmed[i] == '-' or trimmed[i] == '_')) : (i += 1) {}
-        if (start == i) return false;
-        const expected = trimmed[start..i];
+        while (i < compound.len and (std.ascii.isAlphanumeric(compound[i]) or compound[i] == '-')) : (i += 1) {}
+        if (!std.ascii.eqlIgnoreCase(compound[start..i], ctx.tag)) return false;
+    } else if (compound[0] != '#' and compound[0] != '.' and compound[0] != '[' and compound[0] != ':') {
+        return false;
+    }
+    while (i < compound.len) {
+        const marker = compound[i];
+        i += 1;
         if (marker == '#') {
-            if (!std.mem.eql(u8, expected, id)) return false;
-        } else if (!hasClass(classes, expected)) return false;
+            const start = i;
+            while (i < compound.len and (std.ascii.isAlphanumeric(compound[i]) or compound[i] == '-' or compound[i] == '_')) : (i += 1) {}
+            if (!std.mem.eql(u8, compound[start..i], ctx.id)) return false;
+        } else if (marker == '.') {
+            const start = i;
+            while (i < compound.len and (std.ascii.isAlphanumeric(compound[i]) or compound[i] == '-' or compound[i] == '_')) : (i += 1) {}
+            if (!hasClass(ctx.classes, compound[start..i])) return false;
+        } else if (marker == '[') {
+            const close = std.mem.indexOfScalarPos(u8, compound, i, ']') orelse return false;
+            const inner = compound[i..close];
+            i = close + 1;
+            if (std.mem.indexOfScalar(u8, inner, '=')) |equal| {
+                const name = std.mem.trim(u8, inner[0..equal], " \t\r\n");
+                const expected = std.mem.trim(u8, inner[equal + 1 ..], " \t\r\n\"'");
+                const actual = html.attribute(ctx.attrs, name) orelse return false;
+                if (!std.mem.eql(u8, actual, expected)) return false;
+            } else {
+                const name = std.mem.trim(u8, inner, " \t\r\n");
+                if (html.attribute(ctx.attrs, name) == null) return false;
+            }
+        } else if (marker == ':') {
+            if (i < compound.len and compound[i] == ':') return false; // pseudo-elements are not rendered
+            const start = i;
+            while (i < compound.len and (std.ascii.isAlphanumeric(compound[i]) or compound[i] == '-')) : (i += 1) {}
+            const name = compound[start..i];
+            if (std.ascii.eqlIgnoreCase(name, "not") and i < compound.len and compound[i] == '(') {
+                const close = matchParen(compound, i) orelse return false;
+                const inner = compound[i + 1 .. close];
+                i = close + 1;
+                if (matchCompound(inner, ctx)) return false;
+            } else if ((std.ascii.eqlIgnoreCase(name, "nth-child") or std.ascii.eqlIgnoreCase(name, "nth-of-type")) and i < compound.len and compound[i] == '(') {
+                const close = matchParen(compound, i) orelse return false;
+                const inner = compound[i + 1 .. close];
+                i = close + 1;
+                const index = if (std.ascii.eqlIgnoreCase(name, "nth-child")) ctx.child_index else ctx.type_index;
+                if (index == 0 or !matchNth(inner, index)) return false;
+            } else if (std.ascii.eqlIgnoreCase(name, "first-child")) {
+                if (ctx.child_index != 1) return false;
+            } else if (std.ascii.eqlIgnoreCase(name, "last-child")) {
+                if (ctx.child_index != ctx.sibling_count) return false;
+            } else if (std.ascii.eqlIgnoreCase(name, "root")) {
+                if (!ctx.is_root) return false;
+            } else {
+                // Interactive states, pseudo-elements and unknown pseudo-classes do not match.
+                return false;
+            }
+        } else return false;
     }
     return true;
+}
+
+fn ancestorContext(ancestor: *const Ancestor) MatchContext {
+    return .{
+        .tag = ancestor.tag,
+        .id = ancestor.id,
+        .classes = ancestor.classes,
+        .attrs = ancestor.attrs,
+        .is_root = ancestor.is_root,
+    };
+}
+
+fn matchFrom(parts: []const SelectorPart, index: usize, ctx: *const MatchContext, ancestors: []const Ancestor) bool {
+    if (!matchCompound(parts[index].compound, ctx)) return false;
+    if (index == 0) return true;
+    const combinator = parts[index].combinator;
+    if (combinator == '>') {
+        if (ancestors.len == 0) return false;
+        var parent_ctx = ancestorContext(&ancestors[ancestors.len - 1]);
+        return matchFrom(parts, index - 1, &parent_ctx, ancestors[0 .. ancestors.len - 1]);
+    }
+    if (combinator == '+') {
+        const prev = ctx.prev orelse return false;
+        var prev_ctx = ancestorContext(&prev);
+        return matchFrom(parts, index - 1, &prev_ctx, ancestors);
+    }
+    var i = ancestors.len;
+    while (i > 0) {
+        i -= 1;
+        var ancestor_ctx = ancestorContext(&ancestors[i]);
+        if (matchFrom(parts, index - 1, &ancestor_ctx, ancestors[0..i])) return true;
+    }
+    return false;
+}
+
+pub fn matchesSelector(selector: []const u8, ctx: *const MatchContext) bool {
+    var parts: [8]SelectorPart = undefined;
+    const count = parseSelectorParts(selector, &parts);
+    if (count == 0) return false;
+    return matchFrom(parts[0..count], count - 1, ctx, ctx.ancestors);
 }
 
 fn hasClass(classes: []const u8, expected: []const u8) bool {
