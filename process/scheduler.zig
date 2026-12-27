@@ -16,7 +16,13 @@ const batch_capacity = 2;
 const max_elf_pages = 256;
 const max_elf_segments = 16;
 
-const UserRegion = struct { start: u64, end: u64, readable: bool };
+const UserRegion = struct { start: u64, end: u64, readable: bool, writable: bool = false };
+
+const Message = struct {
+    sender: u32 = 0,
+    len: u8 = 0,
+    data: [64]u8 = @splat(0),
+};
 
 const ProcessState = enum { free, ready, running, exited };
 
@@ -62,6 +68,9 @@ const Process = struct {
     syscall_count: u32 = 0,
     yield_count: u32 = 0,
     exit_code: u64 = 0,
+    ipc_enabled: bool = false,
+    inbox: [8]Message = @splat(.{}),
+    inbox_len: usize = 0,
 };
 
 var processes: [process_capacity]Process = @splat(.{});
@@ -84,6 +93,9 @@ pub const Syscall = struct {
     pub const exit: u64 = 3;
     pub const get_pid: u64 = 4;
     pub const uptime_ticks: u64 = 5;
+    // send(pid, user_ptr, length); receive(user_ptr, capacity, sender_ptr)
+    pub const ipc_send: u64 = 6;
+    pub const ipc_receive: u64 = 7;
 };
 
 /// The syscall return stub restores this kernel continuation when a batch exits.
@@ -237,7 +249,7 @@ fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const 
             cleanupProcess(process);
             return false;
         }
-        process.regions[process.region_count] = .{ .start = virtual, .end = segment_end, .readable = true };
+        process.regions[process.region_count] = .{ .start = virtual, .end = segment_end, .readable = true, .writable = writable };
         process.region_count += 1;
 
         var page_virtual = page_start;
@@ -295,7 +307,7 @@ fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const 
         cleanupProcess(process);
         return false;
     }
-    process.regions[process.region_count] = .{ .start = user_stack, .end = user_stack_top, .readable = true };
+    process.regions[process.region_count] = .{ .start = user_stack, .end = user_stack_top, .readable = true, .writable = true };
     process.region_count += 1;
     initializeUserFrame(process, entry, user_stack_top - 16);
     return true;
@@ -304,6 +316,7 @@ fn loadElfProcess(process: *Process, pid: u32, name: []const u8, image: []const 
 fn makeProcess(process: *Process, pid: u32, name: []const u8, message: []const u8) bool {
     process.* = .{};
     process.pid = pid;
+    process.ipc_enabled = true;
     process.state = .ready;
     setName(process, name);
 
@@ -328,7 +341,7 @@ fn makeProcess(process: *Process, pid: u32, name: []const u8, message: []const u
     }
     process.stack_mapped = true;
     process.regions[0] = .{ .start = user_code, .end = user_code + page_size, .readable = true };
-    process.regions[1] = .{ .start = user_stack, .end = user_stack_top, .readable = true };
+    process.regions[1] = .{ .start = user_stack, .end = user_stack_top, .readable = true, .writable = true };
     process.region_count = 2;
 
     const code: [*]u8 = @ptrFromInt(vm.physicalToVirtual(process.code_page));
@@ -394,6 +407,57 @@ fn validUserRead(pointer: u64, length: u64) bool {
     return false;
 }
 
+fn validUserWrite(pointer: u64, length: u64) bool {
+    if (length > page_size or pointer > user_limit or length > user_limit - pointer) return false;
+    for (processes[current_slot].regions[0..processes[current_slot].region_count]) |region| {
+        if (region.writable and pointer >= region.start and pointer <= region.end and length <= region.end - pointer) return true;
+    }
+    return false;
+}
+
+const denied: u64 = 0xffffffffffffffff;
+const would_block: u64 = 0xfffffffffffffffe;
+
+fn sendMessage(process: *Process, pid: u64, pointer: u64, length: u64) u64 {
+    if (!process.ipc_enabled or length == 0 or length > 64 or !validUserRead(pointer, length)) return denied;
+    for (processes[0..]) |*target| {
+        if (target.pid != pid or target.state == .free or target.state == .exited or !target.ipc_enabled) continue;
+        // IPC is restricted to processes in the currently executing batch.
+        var in_batch = false;
+        for (batch[0..batch_count]) |slot| {
+            if (&processes[slot] == target) in_batch = true;
+        }
+        if (!in_batch) return denied;
+        if (target.inbox_len == target.inbox.len) return would_block;
+        const source: [*]const u8 = @ptrFromInt(pointer);
+        var message = Message{ .sender = process.pid, .len = @intCast(length) };
+        @memcpy(message.data[0..@intCast(length)], source[0..@intCast(length)]);
+        target.inbox[target.inbox_len] = message;
+        target.inbox_len += 1;
+        return length;
+    }
+    return denied;
+}
+
+fn receiveMessage(process: *Process, pointer: u64, capacity: u64, sender_ptr: u64) u64 {
+    if (!process.ipc_enabled) return denied;
+    if (process.inbox_len == 0) return would_block;
+    const message = process.inbox[0];
+    if (capacity < message.len or !validUserWrite(pointer, message.len)) return denied;
+    if (sender_ptr != 0 and !validUserWrite(sender_ptr, 4)) return denied;
+    const dest: [*]u8 = @ptrFromInt(pointer);
+    @memcpy(dest[0..message.len], message.data[0..message.len]);
+    if (sender_ptr != 0) {
+        const sender: *align(1) u32 = @ptrFromInt(sender_ptr);
+        sender.* = message.sender;
+    }
+    var i: usize = 1;
+    while (i < process.inbox_len) : (i += 1) process.inbox[i - 1] = process.inbox[i];
+    process.inbox_len -= 1;
+    process.inbox[process.inbox_len] = .{};
+    return message.len;
+}
+
 fn nextRunnable(after_slot: usize) ?usize {
     var step: usize = 1;
     while (step <= batch_count) : (step += 1) {
@@ -453,6 +517,14 @@ fn dispatch(frame: *SyscallFrame) usize {
         },
         Syscall.get_pid => {
             frame.rax = process.pid;
+            return @intFromPtr(frame);
+        },
+        Syscall.ipc_send => {
+            frame.rax = sendMessage(process, frame.rdi, frame.rsi, frame.rdx);
+            return @intFromPtr(frame);
+        },
+        Syscall.ipc_receive => {
+            frame.rax = receiveMessage(process, frame.rdi, frame.rsi, frame.rdx);
             return @intFromPtr(frame);
         },
         Syscall.uptime_ticks => {
@@ -547,6 +619,11 @@ pub fn runDemo() ?[]const u8 {
 /// Load and run one static ELF64 program synchronously in ring 3.
 /// Programs may use the write/yield/exit/get_pid/uptime_ticks int 0x80 ABI.
 pub fn runElf(name: []const u8, image: []const u8) []const u8 {
+    return runElfWithIpc(name, image, false);
+}
+
+/// IPC is opt-in. The current synchronous ELF runner has one process per batch.
+pub fn runElfWithIpc(name: []const u8, image: []const u8, allow_ipc: bool) []const u8 {
     if (!gdt.isReady() or batch_count != 0) return "ELF runner is busy or unavailable";
     output_len = 0;
     kernel_root = vm.currentRoot();
@@ -558,6 +635,7 @@ pub fn runElf(name: []const u8, image: []const u8) []const u8 {
         return "Could not load ELF: expected static x86-64 ELF64";
     }
 
+    processes[slot].ipc_enabled = allow_ipc;
     batch[0] = slot;
     batch_count = 1;
     current_slot = slot;
