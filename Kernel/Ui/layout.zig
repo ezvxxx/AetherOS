@@ -590,24 +590,93 @@ fn layoutChildren(ctx: *Ctx, index: u16, x: u16, y: u32, w: u16) u32 {
     return flow.y - y;
 }
 
-fn computeStyles(sheet: *const css.Sheet, index: u16, parent_style: css.Computed, prev_sibling_tag: []const u8, height: u16) void {
+const style_scope_max = 32;
+
+const StyleScope = struct {
+    ancestors: [style_scope_max]css.Ancestor = undefined,
+    len: usize = 0,
+
+    fn push(self: *StyleScope, node: *const dom.Node) void {
+        if (node.tag.len == 0 or self.len >= style_scope_max) return;
+        self.ancestors[self.len] = .{
+            .tag = node.tag,
+            .id = html.attribute(node.attrs, "id") orelse "",
+            .classes = html.attribute(node.attrs, "class") orelse "",
+            .attrs = node.attrs,
+            .is_root = std.ascii.eqlIgnoreCase(node.tag, "html"),
+        };
+        self.len += 1;
+    }
+};
+
+const SiblingInfo = struct {
+    child_index: usize = 1,
+    type_index: usize = 1,
+    sibling_count: usize = 1,
+    prev: ?css.Ancestor = null,
+};
+
+fn siblingInfo(index: u16) SiblingInfo {
+    var info = SiblingInfo{};
+    const node = dom.get(index);
+    if (node.parent == dom.nil) return info;
+    const parent = dom.get(node.parent);
+    var count: usize = 0;
+    var type_count: usize = 0;
+    var prev: ?css.Ancestor = null;
+    var child = parent.first_child;
+    while (child != dom.nil) : (child = dom.get(child).next_sibling) {
+        const sib = dom.get(child);
+        if (sib.kind != .element) continue;
+        count += 1;
+        if (std.ascii.eqlIgnoreCase(sib.tag, node.tag)) type_count += 1;
+        if (child == index) {
+            info.child_index = count;
+            info.type_index = @max(type_count, 1);
+            info.prev = prev;
+        }
+        prev = .{
+            .tag = sib.tag,
+            .id = html.attribute(sib.attrs, "id") orelse "",
+            .classes = html.attribute(sib.attrs, "class") orelse "",
+            .attrs = sib.attrs,
+        };
+    }
+    info.sibling_count = @max(count, 1);
+    return info;
+}
+
+fn computeStyles(sheet: *const css.Sheet, index: u16, parent_style: css.Computed, scope: *StyleScope, width: u16, height: u16) void {
     const node = dom.get(index);
     if (node.kind == .text) return;
     const id = html.attribute(node.attrs, "id") orelse "";
     const classes = html.attribute(node.attrs, "class") orelse "";
     const inline_style = html.attribute(node.attrs, "style") orelse "";
-    node.style = sheet.compute(parent_style, node.tag, id, classes, prev_sibling_tag, inline_style, height);
+    const info = siblingInfo(index);
+    const ctx = css.MatchContext{
+        .tag = node.tag,
+        .id = id,
+        .classes = classes,
+        .attrs = node.attrs,
+        .child_index = info.child_index,
+        .type_index = info.type_index,
+        .sibling_count = info.sibling_count,
+        .prev = info.prev,
+        .ancestors = scope.ancestors[0..scope.len],
+        .is_root = std.ascii.eqlIgnoreCase(node.tag, "html"),
+    };
+    node.style = sheet.compute(parent_style, &ctx, inline_style, width, height);
     if (html.attribute(node.attrs, "hidden") != null) node.style.hidden = true;
+    const old_len = scope.len;
+    scope.push(node);
+    defer scope.len = old_len;
     var child = node.first_child;
-    var child_prev: []const u8 = "";
-    while (child != dom.nil) {
-        computeStyles(sheet, child, node.style, child_prev, height);
-        child_prev = dom.get(child).tag;
-        child = dom.get(child).next_sibling;
+    while (child != dom.nil) : (child = dom.get(child).next_sibling) {
+        computeStyles(sheet, child, node.style, scope, width, height);
     }
 }
 
-fn collectMetadata(source: []const u8, sheet: *css.Sheet, height: u16, resources: Resources) void {
+fn collectMetadata(source: []const u8, sheet: *css.Sheet, width: u16, height: u16, resources: Resources) void {
     var tokens: html.Tokenizer = .{ .input = source };
     var external_sheets: usize = 0;
     while (tokens.next()) |token| {
@@ -616,7 +685,7 @@ fn collectMetadata(source: []const u8, sheet: *css.Sheet, height: u16, resources
         if (html.isRawText(tag.name)) {
             const content = tokens.rawText(tag.name);
             if (eql(tag.name, "style")) {
-                sheet.parse(content, height);
+                sheet.parse(content, width, height);
             } else if (eql(tag.name, "title") and page_title_len == 0) {
                 const title = std.mem.trim(u8, content, " \t\r\n");
                 page_title_len = @min(title.len, page_title.len);
@@ -627,20 +696,27 @@ fn collectMetadata(source: []const u8, sheet: *css.Sheet, height: u16, resources
             if (!eql(rel, "stylesheet")) continue;
             const href = html.attribute(tag.attributes, "href") orelse continue;
             external_sheets += 1;
-            if (resources.stylesheet(href)) |sheet_source| sheet.parse(sheet_source, height);
+            if (resources.stylesheet(href)) |sheet_source| sheet.parse(sheet_source, width, height);
         }
     }
 }
+
+/// Stylesheet storage lives in bss: a full rule sheet is far larger than
+/// a typical app stack.
+var page_sheet: css.Sheet = .{};
 
 pub fn render(source: []const u8, width_px: u16, height_px: u16, dark: bool, resources: Resources) void {
     clear();
     document_dark = dark;
     viewport_height = height_px;
-    var sheet: css.Sheet = .{ .dark = dark };
-    collectMetadata(source, &sheet, height_px, resources);
+    page_sheet.dark = dark;
+    page_sheet.count = 0;
+    page_sheet.var_count = 0;
+    collectMetadata(source, &page_sheet, width_px, height_px, resources);
     const root = dom.build(source);
-    computeStyles(&sheet, root, .{}, "", height_px);
-    var ctx = Ctx{ .sheet = &sheet, .resources = resources, .dark = dark };
+    var scope = StyleScope{};
+    computeStyles(&page_sheet, root, .{}, &scope, width_px, height_px);
+    var ctx = Ctx{ .sheet = &page_sheet, .resources = resources, .dark = dark };
     var body = root;
     var child = dom.get(root).first_child;
     while (child != dom.nil) : (child = dom.get(child).next_sibling) {
