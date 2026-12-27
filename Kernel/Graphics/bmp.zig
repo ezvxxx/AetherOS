@@ -346,16 +346,6 @@ fn ensureBlurredCache() bool {
     return blurred_wallpaper != null;
 }
 
-/// The cached blurred wallpaper for custom compositing (acrylic surfaces).
-/// Pixels are in framebuffer format, row-major, width×height.
-pub const BlurCache = struct { pixels: [*]const u32, width: usize, height: usize };
-
-pub fn blurredCache() ?BlurCache {
-    if (!ensureBlurredCache()) return null;
-    const cache = blurred_wallpaper orelse return null;
-    return .{ .pixels = cache, .width = blurred_width, .height = blurred_height };
-}
-
 pub fn drawBlurredWallpaper() void {
     if (!ensureBlurredCache()) return;
     const w: usize = @intCast(s.fb.width);

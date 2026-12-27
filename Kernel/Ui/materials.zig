@@ -1,11 +1,11 @@
-//! Translucent surface materials composited over the cached blurred wallpaper.
-//! Acrylic and mica blend a tint over the blur; cards and sunken fills blend
-//! over whatever is already on screen. All shapes support rounded corners and
-//! respect the active canvas clip.
+//! Translucent surface materials composited over whatever is beneath them.
+//! Acrylic and mica blur the live framebuffer region (downsampled for speed)
+//! and blend a tint over it; cards and sunken fills blend over the screen
+//! directly. All shapes support rounded corners and respect the canvas clip.
 const std = @import("std");
 const s = @import("../System/state.zig");
 const canvas = @import("../Graphics/canvas.zig");
-const bmp = @import("../Graphics/bmp.zig");
+const vm = @import("../Memory/vm.zig");
 
 pub const Tone = enum { acrylic, mica, card, card_hover, sunken };
 
@@ -28,6 +28,10 @@ fn unpack(pixel: u32, size: u8, shift: u8) u8 {
     return @intCast((value * 255 + max_value / 2) / max_value);
 }
 
+fn packRGB(r: u8, g: u8, b: u8) u32 {
+    return @as(u32, r) | (@as(u32, g) << 8) | (@as(u32, b) << 16);
+}
+
 fn blendChannel(tint: u8, source: u8, alpha: u16) u8 {
     const inverse: u16 = 255 - alpha;
     return @intCast((@as(u16, tint) * alpha + @as(u16, source) * inverse + 127) / 255);
@@ -48,8 +52,77 @@ fn clampRadius(w: u64, h: u64, radius: u64) u64 {
     return @min(radius, @min(w / 2, h / 2));
 }
 
+const downscale = 4;
+const blur_radius = 2;
+
+const LiveBlur = struct {
+    memory: [*]u8,
+    pixels: [*]const u32,
+    width: usize,
+    height: usize,
+    pages: usize,
+};
+
+/// Blurs the current framebuffer region into a low-resolution buffer.
+/// Pixels are packed 0xRRGGBB; the second half of the buffer holds the blur.
+fn buildLiveBlur(left: u64, top: u64, right: u64, bottom: u64) ?LiveBlur {
+    const lw: usize = @max(1, @as(usize, @intCast((right - left) / downscale)));
+    const lh: usize = @max(1, @as(usize, @intCast((bottom - top) / downscale)));
+    const count = lw * lh;
+    if (count == 0 or count > 256 * 1024) return null;
+    const pages = (count * 2 * @sizeOf(u32) + 4095) / 4096;
+    const memory = vm.allocatePages(pages) orelse return null;
+    const buf: [*]u32 = @ptrCast(@alignCast(memory));
+    const src = buf[0..count];
+    const dst = buf[count..][0..count];
+    const stride: usize = @intCast(s.fb.pitch / 4);
+
+    // Downsample: average each downscale×downscale block of screen pixels.
+    for (0..lh) |ly| {
+        for (0..lw) |lx| {
+            var sums = [_]u32{ 0, 0, 0 };
+            var samples: u32 = 0;
+            for (0..downscale) |dy| {
+                const py: usize = @intCast(@min(bottom - 1, top + @as(u64, @intCast(ly * downscale + dy))));
+                for (0..downscale) |dx| {
+                    const px: usize = @intCast(@min(right - 1, left + @as(u64, @intCast(lx * downscale + dx))));
+                    const pixel = s.pixels[py * stride + px];
+                    sums[0] += unpack(pixel, s.fb.red_mask_size, s.fb.red_mask_shift);
+                    sums[1] += unpack(pixel, s.fb.green_mask_size, s.fb.green_mask_shift);
+                    sums[2] += unpack(pixel, s.fb.blue_mask_size, s.fb.blue_mask_shift);
+                    samples += 1;
+                }
+            }
+            src[ly * lw + lx] = packRGB(@intCast(sums[0] / samples), @intCast(sums[1] / samples), @intCast(sums[2] / samples));
+        }
+    }
+
+    // Square box blur at low resolution, coordinates clamped to the region.
+    for (0..lh) |ly| {
+        for (0..lw) |lx| {
+            var sums = [_]u32{ 0, 0, 0 };
+            var samples: u32 = 0;
+            var dy: i64 = -blur_radius;
+            while (dy <= blur_radius) : (dy += 1) {
+                const sy: usize = @intCast(@max(0, @min(@as(i64, @intCast(lh - 1)), @as(i64, @intCast(ly)) + dy)));
+                var dx: i64 = -blur_radius;
+                while (dx <= blur_radius) : (dx += 1) {
+                    const sx: usize = @intCast(@max(0, @min(@as(i64, @intCast(lw - 1)), @as(i64, @intCast(lx)) + dx)));
+                    const pixel = src[sy * lw + sx];
+                    sums[0] += pixel & 0xff;
+                    sums[1] += (pixel >> 8) & 0xff;
+                    sums[2] += (pixel >> 16) & 0xff;
+                    samples += 1;
+                }
+            }
+            dst[ly * lw + lx] = packRGB(@intCast(sums[0] / samples), @intCast(sums[1] / samples), @intCast(sums[2] / samples));
+        }
+    }
+    return .{ .memory = memory, .pixels = dst.ptr, .width = lw, .height = lh, .pages = pages };
+}
+
 /// Fills a rounded rectangle with a translucent material. Acrylic and mica
-/// composite over the blurred wallpaper; cards and sunken over the screen.
+/// blur the live content beneath; cards and sunken blend over the screen.
 pub fn fillSurface(x: u64, y: u64, w: u64, h: u64, radius: u64, tone: Tone, dark: bool) void {
     if (w == 0 or h == 0 or x >= s.fb.width or y >= s.fb.height) return;
     const r = clampRadius(w, h, radius);
@@ -61,25 +134,40 @@ pub fn fillSurface(x: u64, y: u64, w: u64, h: u64, radius: u64, tone: Tone, dark
     const bottom = @min(y + h, @min(bounds.bottom, s.fb.height));
     if (left >= right or top >= bottom) return;
 
-    const blurred = switch (tone) {
-        .acrylic, .mica => bmp.blurredCache(),
-        else => null,
+    const wants_blur = tone == .acrylic or tone == .mica;
+    const blur = if (wants_blur) buildLiveBlur(left, top, right, bottom) else null;
+    defer if (blur) |lb| {
+        for (0..lb.pages) |i| vm.freePage(@intFromPtr(lb.memory) + @as(u64, @intCast(i)) * 4096);
     };
+
     const stride: usize = @intCast(s.fb.pitch / 4);
     var py = top;
     while (py < bottom) : (py += 1) {
         var px = left;
         while (px < right) : (px += 1) {
             if (!roundedContains(px, py, x, y, w, h, r)) continue;
-            const destination = s.pixels[@as(usize, @intCast(py)) * stride + @as(usize, @intCast(px))];
-            const source = if (blurred) |cache|
-                (if (px < cache.width and py < cache.height) cache.pixels[@as(usize, @intCast(py)) * cache.width + @as(usize, @intCast(px))] else destination)
-            else
-                destination;
-            const red = blendChannel(tint.r, unpack(source, s.fb.red_mask_size, s.fb.red_mask_shift), tint.alpha);
-            const green = blendChannel(tint.g, unpack(source, s.fb.green_mask_size, s.fb.green_mask_shift), tint.alpha);
-            const blue = blendChannel(tint.b, unpack(source, s.fb.blue_mask_size, s.fb.blue_mask_shift), tint.alpha);
-            s.pixels[@as(usize, @intCast(py)) * stride + @as(usize, @intCast(px))] = canvas.color(red, green, blue);
+            const index = @as(usize, @intCast(py)) * stride + @as(usize, @intCast(px));
+            const destination = s.pixels[index];
+            var sr: u8 = undefined;
+            var sg: u8 = undefined;
+            var sb: u8 = undefined;
+            if (blur) |lb| {
+                const lx: usize = @min(lb.width - 1, @as(usize, @intCast((px - left) / downscale)));
+                const ly: usize = @min(lb.height - 1, @as(usize, @intCast((py - top) / downscale)));
+                const pixel = lb.pixels[ly * lb.width + lx];
+                sr = @intCast(pixel & 0xff);
+                sg = @intCast((pixel >> 8) & 0xff);
+                sb = @intCast((pixel >> 16) & 0xff);
+            } else {
+                sr = unpack(destination, s.fb.red_mask_size, s.fb.red_mask_shift);
+                sg = unpack(destination, s.fb.green_mask_size, s.fb.green_mask_shift);
+                sb = unpack(destination, s.fb.blue_mask_size, s.fb.blue_mask_shift);
+            }
+            s.pixels[index] = canvas.color(
+                blendChannel(tint.r, sr, tint.alpha),
+                blendChannel(tint.g, sg, tint.alpha),
+                blendChannel(tint.b, sb, tint.alpha),
+            );
         }
     }
 }
