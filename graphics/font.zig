@@ -70,9 +70,18 @@ pub fn loadFontData(bytes: []const u8) bool {
     return true;
 }
 
-/// Loads the first root-directory .ttf or .otf file that the TrueType/OpenType
-/// outline renderer accepts. Its file bytes remain resident for the font life.
+/// Loads the system font from storage. Prefers "segoeui.ttf" in the root
+/// directory for the Windows 11 look (copy it there from a licensed Windows
+/// installation); otherwise falls back to the first .ttf/.otf file the
+/// TrueType/OpenType outline renderer accepts. File bytes remain resident
+/// for the font life.
 pub fn loadFirstInstalled(entries: []const fat32.Entry) bool {
+    for (entries) |entry| {
+        const name = entry.name[0..entry.name_len];
+        if (entry.attributes & 0x10 != 0 or !std.ascii.eqlIgnoreCase(name, "segoeui.ttf")) continue;
+        const length = fat32.readFile(name, &installed_font_buffer) orelse continue;
+        if (loadFontData(installed_font_buffer[0..length])) return true;
+    }
     for (entries) |entry| {
         const name = entry.name[0..entry.name_len];
         if (entry.attributes & 0x10 != 0 or !(std.ascii.endsWithIgnoreCase(name, ".ttf") or std.ascii.endsWithIgnoreCase(name, ".otf"))) continue;
