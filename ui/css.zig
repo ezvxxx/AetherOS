@@ -137,6 +137,53 @@ const Rule = struct {
     patch: Patch = .{},
 };
 
+/// User-agent default styles applied before author rules, so author CSS
+/// overrides them through the normal specificity cascade.
+fn applyUaDefaults(tag: []const u8, result: *Computed, dark: bool) void {
+    const eql = std.ascii.eqlIgnoreCase;
+    if (eql(tag, "h1") or eql(tag, "h2") or eql(tag, "h3") or eql(tag, "h4") or eql(tag, "h5") or eql(tag, "h6")) {
+        const scale: u8 = if (eql(tag, "h1")) 4 else if (eql(tag, "h2")) 3 else if (eql(tag, "h3") or eql(tag, "h4")) 2 else 1;
+        result.font_scale = scale;
+        result.font_pixels = 0;
+        result.bold = true;
+        result.line_height = @max(result.line_height, scale * 10);
+        result.margin.top = 12;
+        result.margin.bottom = 12;
+    } else if (eql(tag, "b") or eql(tag, "strong") or eql(tag, "dt") or eql(tag, "legend") or eql(tag, "optgroup") or eql(tag, "label") or eql(tag, "summary")) {
+        result.bold = true;
+    } else if (eql(tag, "i") or eql(tag, "em") or eql(tag, "cite") or eql(tag, "dfn") or eql(tag, "var") or eql(tag, "address")) {
+        result.italic = true;
+    } else if (eql(tag, "u") or eql(tag, "abbr")) {
+        result.underline = true;
+    } else if (eql(tag, "s") or eql(tag, "del") or eql(tag, "strike")) {
+        result.line_through = true;
+    } else if (eql(tag, "small")) {
+        if (result.font_scale > 1) result.font_scale -= 1;
+    } else if (eql(tag, "mark")) {
+        result.background = 0xffeb3b;
+        result.color = 0x202020;
+    } else if (eql(tag, "code") or eql(tag, "samp")) {
+        result.background = if (dark) @as(u24, 0x202938) else 0xe8eef8;
+    } else if (eql(tag, "kbd")) {
+        result.background = if (dark) @as(u24, 0x303846) else 0xdde3ec;
+        result.bold = true;
+    } else if (eql(tag, "a")) {
+        result.color = if (dark) @as(u24, 0x49ceef) else 0x194e99;
+        result.underline = true;
+    } else if (eql(tag, "center")) {
+        result.text_align = .center;
+    } else if (eql(tag, "blockquote")) {
+        result.margin.left = 24;
+    } else if (eql(tag, "dd")) {
+        result.margin.left = 16;
+    } else if (eql(tag, "pre")) {
+        result.white_space_nowrap = true;
+    } else if (eql(tag, "p")) {
+        result.margin.top = 10;
+        result.margin.bottom = 10;
+    }
+}
+
 pub const Sheet = struct {
     dark: bool = false,
     rules: [max_rules]Rule = @splat(.{}),
@@ -187,8 +234,9 @@ pub const Sheet = struct {
             .letter_spacing = parent.letter_spacing,
             .word_spacing = parent.word_spacing,
             .italic = parent.italic,
-            .margin = if (std.ascii.eqlIgnoreCase(tag, "p")) .{ .top = 16, .bottom = 0 } else .{},
+            .margin = .{},
         };
+        applyUaDefaults(tag, &result, self.dark);
         var advanced_scores = AdvancedScores{};
         var color_score: u16 = 0;
         var background_score: u16 = 0;

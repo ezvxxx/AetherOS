@@ -160,3 +160,14 @@ pub fn isVoid(name: []const u8) bool {
         std.ascii.eqlIgnoreCase(name, "meta") or std.ascii.eqlIgnoreCase(name, "param") or std.ascii.eqlIgnoreCase(name, "source") or
         std.ascii.eqlIgnoreCase(name, "track") or std.ascii.eqlIgnoreCase(name, "wbr");
 }
+
+pub const Entity = struct { ch: u8, consumed: usize };
+
+/// Decodes an HTML entity at `start` (pointing at '&'). Returns the ASCII
+/// replacement and the consumed length, or null for unknown entities.
+pub fn decodeEntity(input: []const u8, start: usize) ?Entity {
+    const end_rel = std.mem.indexOfScalar(u8, input[start..@min(input.len, start + 12)], ';') orelse return null;
+    const entity = input[start .. start + end_rel + 1];
+    const decoded: u8 = if (std.ascii.eqlIgnoreCase(entity, "&amp;")) '&' else if (std.ascii.eqlIgnoreCase(entity, "&lt;")) '<' else if (std.ascii.eqlIgnoreCase(entity, "&gt;")) '>' else if (std.ascii.eqlIgnoreCase(entity, "&quot;")) '"' else if (std.ascii.eqlIgnoreCase(entity, "&#39;") or std.ascii.eqlIgnoreCase(entity, "&apos;")) '\'' else if (std.ascii.eqlIgnoreCase(entity, "&nbsp;")) ' ' else return null;
+    return .{ .ch = decoded, .consumed = entity.len };
+}
