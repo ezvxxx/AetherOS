@@ -45,10 +45,12 @@
     SAVE_REGS
     movq %rsp, %rax
     andq $-16, %rsp
-    subq $16, %rsp
-    movq %rax, 8(%rsp)
+    subq $528, %rsp
+    fxsave64 (%rsp)
+    movq %rax, 512(%rsp)
     call \handler
-    movq 8(%rsp), %rsp
+    fxrstor64 (%rsp)
+    movq 512(%rsp), %rsp
     RESTORE_REGS
     iretq
 .endm
@@ -96,17 +98,29 @@ aether_enter_user:
     pushq %r14
     pushq %r15
     movq %rsp, aether_user_kernel_rsp(%rip)
+    fxsave64 aether_kernel_fx(%rip)
     fxrstor64 (%rdx)
     pushq $0x1b
     pushq %rsi
-    pushfq
-    popq %rax
-    andq $-12289, %rax
-    orq $0x200, %rax
-    cld
-    pushq %rax
+    pushq $0x202
     pushq $0x23
     pushq %rdi
+    /* Do not expose kernel register contents to the new process. */
+    xorq %rax, %rax
+    xorq %rbx, %rbx
+    xorq %rcx, %rcx
+    xorq %rdx, %rdx
+    xorq %rsi, %rsi
+    xorq %rdi, %rdi
+    xorq %rbp, %rbp
+    xorq %r8, %r8
+    xorq %r9, %r9
+    xorq %r10, %r10
+    xorq %r11, %r11
+    xorq %r12, %r12
+    xorq %r13, %r13
+    xorq %r14, %r14
+    xorq %r15, %r15
     iretq
 
 .global aether_syscall_stub
@@ -135,6 +149,7 @@ aether_user_return:
     movq $0, aether_user_kernel_rsp(%rip)
     testq %rsp, %rsp
     jz 3f
+    fxrstor64 aether_kernel_fx(%rip)
     popq %r15
     popq %r14
     popq %r13
@@ -230,8 +245,16 @@ aether_user_exception_common:
     movq 152(%rax), %r8   /* flags */
     movq %cr2, %r9
     andq $-16, %rsp
-    subq $16, %rsp
+    subq $528, %rsp
     call aether_user_exception
+    testq %rax, %rax
+    jz 1f
+    movq %rax, 512(%rsp)
+    movq %rsp, %rdi
+    call aether_load_current_fx
+    fxrstor64 (%rsp)
+    movq 512(%rsp), %rax
+1:
     jmp aether_user_return
 
 .global aether_unhandled_stub
@@ -247,6 +270,10 @@ aether_unhandled_stub:
 aether_clean_fx:
     subq $520, %rsp
     fxsave64 (%rsp)
+    fninit
+    .rept 8
+    fldz
+    .endr
     fninit
     ldmxcsr aether_default_mxcsr(%rip)
     pxor %xmm0, %xmm0
@@ -273,4 +300,9 @@ aether_clean_fx:
 .align 4
 aether_default_mxcsr:
     .long 0x1f80
+.text
+.bss
+.align 16
+aether_kernel_fx:
+    .skip 512
 .text

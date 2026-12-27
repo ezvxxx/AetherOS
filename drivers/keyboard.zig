@@ -375,6 +375,8 @@ pub fn runTerminalCommand() void {
         s.terminal_reply = "";
     } else if (startsWith(command, "echo ")) {
         s.terminal_reply = command[5..];
+    } else if (bytesEqual(command, "schedtest")) {
+        s.terminal_reply = process.runPreemptionTest();
     } else if (bytesEqual(command, "run demo")) {
         s.terminal_reply = process.runDemo() orelse "Could not start isolated user processes";
     } else if (startsWith(command, "run ")) {

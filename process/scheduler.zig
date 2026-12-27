@@ -652,6 +652,11 @@ pub export fn aether_syscall_dispatch(frame: *SyscallFrame) callconv(.c) usize {
     return dispatch(frame);
 }
 
+pub export fn aether_load_current_fx(fx: [*]u8) callconv(.c) void {
+    if (batch_count != 0 and processes[current_slot].fx_ready)
+        @memcpy(fx[0..512], &processes[current_slot].fx);
+}
+
 pub export fn aether_user_exception(
     vector: u64,
     error_code: u64,
@@ -679,6 +684,88 @@ pub export fn aether_user_exception(
 fn freeSlot() ?usize {
     for (processes, 0..) |process, index| if (process.state == .free or process.state == .exited) return index;
     return null;
+}
+
+fn putTestInteger(bytes: []u8, offset: usize, value: u64, size: usize) void {
+    for (0..size) |i| bytes[offset + i] = @truncate(value >> @as(u6, @intCast(i * 8)));
+}
+
+/// Build a static ELF64 image with one read/execute PT_LOAD segment.
+fn testElf(busy: bool) [256]u8 {
+    var image: [256]u8 = @splat(0);
+    @memcpy(image[0..7], "\x7fELF\x02\x01\x01");
+    putTestInteger(&image, 16, 2, 2);
+    putTestInteger(&image, 18, 62, 2);
+    putTestInteger(&image, 20, 1, 4);
+    putTestInteger(&image, 24, user_code, 8);
+    putTestInteger(&image, 32, 64, 8);
+    putTestInteger(&image, 52, 64, 2);
+    putTestInteger(&image, 54, 56, 2);
+    putTestInteger(&image, 56, 1, 2);
+    putTestInteger(&image, 64, 1, 4);
+    putTestInteger(&image, 68, 5, 4);
+    putTestInteger(&image, 72, 128, 8);
+    putTestInteger(&image, 80, user_code, 8);
+    putTestInteger(&image, 96, 128, 8);
+    putTestInteger(&image, 104, 128, 8);
+    putTestInteger(&image, 112, 1, 8);
+    if (busy) {
+        image[128] = 0xeb;
+        image[129] = 0xfe;
+    } else {
+        const program = [_]u8{ 0xb8,1,0,0,0, 0x48,0x8d,0x3d,0x34,0,0,0,
+            0xbe,12,0,0,0, 0xcd,0x80, 0x48,0x89,0xc7, 0xb8,3,0,0,0, 0xcd,0x80 };
+        @memcpy(image[128..][0..program.len], &program);
+        @memcpy(image[192..204], "witness ran\n");
+    }
+    return image;
+}
+
+/// Exercise the ELF loader and timer without a cooperative yield in the spinner.
+pub fn runPreemptionTest() []const u8 {
+    if (!gdt.isReady() or batch_count != 0) return "Scheduler test unavailable";
+    output_len = 0;
+    kernel_root = vm.currentRoot();
+    defer {
+        vm.switchAddressSpace(kernel_root);
+        for (batch[0..batch_count]) |slot| discardProcess(&processes[slot]);
+        batch_count = 0;
+    }
+    for (0..2) |i| {
+        const slot = freeSlot() orelse return "No test process slot";
+        const pid = next_pid;
+        next_pid +%= 1;
+        const image = testElf(i == 0);
+        if (!loadElfProcess(&processes[slot], pid, if (i == 0) "spinner" else "witness", &image, .{})) {
+            discardProcess(&processes[slot]);
+            return "Could not create test process";
+        }
+        batch[batch_count] = slot;
+        batch_count += 1;
+        const proc = &processes[slot];
+        proc.capabilities = Capability.output;
+        proc.started_tick = system.uptime();
+        proc.limits.wall_ticks = if (i == 0) 30 else 200;
+    }
+    const first = batch[0];
+    current_slot = first;
+    processes[first].state = .running;
+    const frame = processes[first].frame orelse return "Missing test frame";
+    vm.switchAddressSpace(processes[first].root);
+    gdt.setKernelStack(stackTop(&processes[first]));
+    aether_enter_user(frame.rip, frame.rsp, &processes[first].fx);
+    vm.switchAddressSpace(kernel_root);
+    const spinner = &processes[batch[0]];
+    const witness = &processes[batch[1]];
+    const saw_witness = @import("std").mem.indexOf(u8, output[0..output_len], "witness ran") != null;
+    if (spinner.preemptions != 0 and spinner.exit_code == denied and saw_witness and witness.exit_code == 12)
+        return "PASS: busy loop preempted, witness ran, deadline enforced";
+    var diagnostic: [256]u8 = undefined;
+    const detail = @import("std").fmt.bufPrint(&diagnostic, "schedtest: preemptions={d} spinner_exit={d} witness_exit={d} faults={d} vector={d} output={s}", .{
+        spinner.preemptions, spinner.exit_code, witness.exit_code, user_fault_count, last_fault_vector, output[0..output_len],
+    }) catch "schedtest diagnostic overflow";
+    @import("../system/panic.zig").trace(detail);
+    return "FAIL: preemption or deadline test";
 }
 
 /// Start a small two-process ring-3 demonstration and return its captured output.

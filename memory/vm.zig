@@ -150,7 +150,7 @@ pub fn createAddressSpace() ?u64 {
 
 /// Map user pages in the currently reserved 512 GiB PML4 slot.
 pub fn mapUserPage(root_physical: u64, virtual: u64, physical: u64) bool {
-    return mapUserPagePermissions(root_physical, virtual, physical, true, true);
+    return mapUserPagePermissions(root_physical, virtual, physical, true, false);
 }
 
 /// Map a user leaf with ELF-like write and execute permissions. NX is applied
@@ -161,6 +161,8 @@ pub fn mapUserPagePermissions(root_physical: u64, virtual: u64, physical: u64, w
     if (virtual < user_base or virtual >= user_end or
         (virtual & (pmm.page_size - 1)) != 0 or (physical & (pmm.page_size - 1)) != 0)
         return false;
+    if (writable and executable) return false;
+    if (!executable and !nx_enabled) return false;
     var flags: u64 = 1 | 4; // Present and user accessible.
     if (writable) flags |= 2;
     if (nx_enabled and !executable) flags |= @as(u64, 1) << 63;
